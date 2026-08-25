@@ -1,6 +1,6 @@
-# 🛠️ Backend Técnico - ReLU Bot (Neuroalianza Perú)
+# 🛠️ Backend Técnico - CuVo Bot ⚡🤖
 
-Documentación técnica y arquitectura de código para el backend del bot de Telegram **ReLU ⚡🤖**.
+Documentación técnica y arquitectura de código para el backend del bot de Telegram **CuVo ⚡🤖**.
 
 ---
 
@@ -11,9 +11,10 @@ El backend está construido en **Python 3.12+** utilizando una arquitectura orie
 ```mermaid
 graph TD
     Telegram[📱 Telegram Bot API] <--> Handlers[📥 app/handlers/general.py]
+    Handlers <--> HistoryBuffer[📦 app/services/group_history.py: Últimos 50 mensajes]
     Handlers <--> LLMService[⚡ app/services/llm.py: Streaming]
     LLMService <--> LangGraph[🧠 app/services/agent.py: StateGraph ReAct]
-    LangGraph <--> Tools[⚙️ app/tools/: Neuro-Tamizaje / Referencia / Seguimiento / Historia]
+    LangGraph <--> Tools[⚙️ app/tools/: Calculadora / Búsqueda Web / Lector Web]
 ```
 
 ---
@@ -24,14 +25,23 @@ graph TD
 | :--- | :--- |
 | **`main.py`** | Punto de entrada del bot (FastAPI + Webhook de Telegram). |
 | **`app/config.py`** | Gestión de configuración y secretos mediante `pydantic-settings`. |
-| **`app/services/agent.py`** | Grafo `StateGraph` de LangGraph, memoria persistente por usuario (`MemorySaver`) y `RELU_SYSTEM_PROMPT`. |
+| **`app/services/agent.py`** | Grafo `StateGraph` de LangGraph, memoria persistente por usuario/chat (`MemorySaver`) y prompt del sistema de CuVo. |
+| **`app/services/group_history.py`** | `GroupHistoryManager`: Buffer circular en memoria con los últimos 50 mensajes por grupo. |
 | **`app/services/llm.py`** | Servicio que invoca el grafo en modo streaming (`astream`) y emite las deltas y eventos de uso de herramientas. |
-| **`app/handlers/general.py`** | Manejador de eventos de Telegram. Administra las ediciones dinámicas de streaming e interacción. |
-| **`app/tools/neuro_tamizaje.py`** | Herramienta `@tool` `evaluar_desarrollo_infantil` (M-CHAT-R/F, EEDP/TPED, Vanderbilt). |
-| **`app/tools/neuro_referencia.py`** | Herramientas `@tool` `emitir_referencia_neurodesarrollo` y `generar_ficha_fua_neurodesarrollo`. |
-| **`app/tools/seguimiento.py`** | Herramientas `@tool` `programar_seguimiento_cita` y `obtener_plan_refuerzo_hogar`. |
-| **`app/tools/historia.py`** | Herramienta `@tool` `generar_resumen_caso_multidisciplinario`. |
-| **`app/utils/formatter.py`** | Formateador y balanceador de sintaxis Markdown para evitar errores de renderizado en la API de Telegram. |
+| **`app/handlers/general.py`** | Manejador de eventos de Telegram. Administra la detección de menciones/replies en grupos, inyección de contexto y streaming. |
+| **`app/tools/calculator.py`** | Herramienta `@tool` `calculate_expression` para cálculos matemáticos. |
+| **`app/tools/browser.py`** | Herramientas `@tool` `search_web` (DuckDuckGo) y `read_webpage` (extracción limpia de contenido web). |
+| **`app/utils/formatter.py`** | Formateador y balanceador de sintaxis Markdown para evitar errores de renderizado en Telegram. |
+
+---
+
+## 👥 Comportamiento en Grupos de Telegram
+
+- **Buffer de contexto:** CuVo registra en memoria los últimos **50 mensajes** enviados en cada grupo (`[HH:MM] @usuario: mensaje`).
+- **Filtrado pasivo:** Si los usuarios conversan entre sí sin mencionar a CuVo, el bot almacena los mensajes sin responder.
+- **Invocación inteligente:** Cuando un usuario menciona a CuVo (`@CuVoBot`, `cuvo` o mediante respuesta/reply directa), CuVo inyecta automáticamente el historial reciente previo como contexto y emite su respuesta informada.
+
+> **Importante:** Para que Telegram envíe todos los mensajes del grupo al webhook, debes deshabilitar el Privacy Mode en [@BotFather](https://t.me/botfather) (`/setprivacy` -> seleccionar el bot -> `Disable`).
 
 ---
 
@@ -44,7 +54,7 @@ El backend incluye una suite completa de unit tests con `pytest` y `pytest-async
 uv run pytest
 
 # Ejecutar un módulo específico
-uv run pytest tests/test_neuro_tamizaje.py -v
+uv run pytest tests/test_group_history.py -v
 ```
 
 ---
