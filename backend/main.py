@@ -27,26 +27,35 @@ telegram_app: Application = create_app()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Maneja el ciclo de vida del bot de Telegram y la API FastAPI."""
+    """Maneja el ciclo de vida del bot de Telegram y la API FastAPI de forma resiliente."""
     logger.info("Inicializando aplicación de Telegram...")
-    await telegram_app.initialize()
-    await telegram_app.start()
+    try:
+        await telegram_app.initialize()
+        await telegram_app.start()
 
-    if settings.USE_WEBHOOK and settings.WEBHOOK_URL:
-        full_webhook_url = f"{settings.WEBHOOK_URL.rstrip('/')}{settings.WEBHOOK_PATH}"
-        logger.info(f"Configurando Webhook de Telegram en: {full_webhook_url}")
-        await telegram_app.bot.set_webhook(
-            url=full_webhook_url,
-            secret_token=settings.WEBHOOK_SECRET_TOKEN,
-        )
-    else:
-        logger.info("Modo Webhook desactivado o WEBHOOK_URL no configurado.")
+        if settings.USE_WEBHOOK and settings.WEBHOOK_URL:
+            full_webhook_url = f"{settings.WEBHOOK_URL.rstrip('/')}{settings.WEBHOOK_PATH}"
+            logger.info(f"Configurando Webhook de Telegram en: {full_webhook_url}")
+            try:
+                await telegram_app.bot.set_webhook(
+                    url=full_webhook_url,
+                    secret_token=settings.WEBHOOK_SECRET_TOKEN,
+                )
+            except Exception as w_err:
+                logger.warning(f"No se pudo registrar el webhook automáticamente en el startup: {w_err}")
+        else:
+            logger.info("Modo Webhook desactivado o WEBHOOK_URL no configurado.")
+    except Exception as init_err:
+        logger.error(f"Error durante el startup de Telegram (el servidor HTTP continuará): {init_err}")
 
     yield
 
     logger.info("Deteniendo aplicación de Telegram...")
-    await telegram_app.stop()
-    await telegram_app.shutdown()
+    try:
+        await telegram_app.stop()
+        await telegram_app.shutdown()
+    except Exception as shutdown_err:
+        logger.warning(f"Error al detener la aplicación de Telegram: {shutdown_err}")
 
 
 app = FastAPI(
