@@ -87,6 +87,14 @@ async def test_ask_mode_requests_every_change(chat, monkeypatch, tmp_path):
     assert "Rojo" in api.results[2]
 
 
+async def test_tells_the_user_what_it_is_doing(chat, monkeypatch, tmp_path):
+    api = await play(chat, monkeypatch, tmp_path, "default", [("mcp__cuvo__tell_user", {"message": "Voy a crear la portada"})])
+    assert "Dicho" in api.results[0]
+    said = [m for m in chat.fake.sent("message") if "portada" in m]
+    assert len(said) == 1 and "¿Lo autorizas?" not in said[0]
+    assert api.first_request["thinking"]["type"] == "adaptive", api.first_request["thinking"]
+
+
 async def test_network_needs_permission(chat, monkeypatch, tmp_path):
     chat.fake.answer = lambda _html: 1
     await play(chat, monkeypatch, tmp_path, "acceptEdits", [("Bash", {"command": "curl -sS -m 5 https://example.com"})])

@@ -30,6 +30,7 @@ class ToolHost:
     project: Path
     send_file: Callable[[Path, str], Awaitable[None]]
     confirm: Callable[[str], Awaitable[bool]]
+    tell: Callable[[str], Awaitable[None]]
 
 
 def _text(message: str, error: bool = False) -> dict[str, Any]:
@@ -69,6 +70,12 @@ async def _run(*args: str, cwd: Path) -> str:
 
 def build(host: ToolHost) -> tuple[Any, list[str]]:
     """Devuelve el servidor MCP del proyecto y los nombres de sus herramientas."""
+
+    @tool("tell_user", "Escribe al usuario en el chat mientras trabajas: qué entendiste, qué haces, por qué o qué encontraste. "
+          "No espera respuesta ni sustituye a tu mensaje final.", {"message": str})
+    async def tell_user(args: dict[str, Any]) -> dict[str, Any]:
+        await host.tell(args["message"])
+        return _text("Dicho.")
 
     @tool("send_file", "Envía un archivo del proyecto al usuario por Telegram. Las imágenes se ven en el chat.",
           {"path": str, "caption": str})
@@ -143,7 +150,7 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
         )
         return _text(output)
 
-    tools = [send_file, screenshot, create_github_repo]
+    tools = [tell_user, send_file, screenshot, create_github_repo]
 
     if credentials := cloudinary_credentials():
 

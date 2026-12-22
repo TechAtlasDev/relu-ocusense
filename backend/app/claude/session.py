@@ -42,6 +42,7 @@ def build_options(
         cwd=host.project,
         model=model,
         effort=effort,
+        thinking={"type": "adaptive", "display": "summarized"},  # sin esto llega vacío y no se ve qué piensa
         permission_mode=mode,
         resume=resume,
         system_prompt={"type": "preset", "preset": "claude_code", "append": SYSTEM_PROMPT},

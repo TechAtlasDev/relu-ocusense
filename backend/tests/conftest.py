@@ -39,6 +39,10 @@ class FakeBot:
         self.log.append(("edit", text))
         return True
 
+    async def delete_message(self, _chat_id, message_id):
+        self.log.append(("delete", message_id))
+        return True
+
     async def send_photo(self, _chat_id, content, **_):
         self.log.append(("photo", content))
         return True

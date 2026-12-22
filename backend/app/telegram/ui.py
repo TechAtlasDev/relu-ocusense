@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 TELEGRAM_LIMIT = 4096
 CHUNK = 3000  # margen para los caracteres que añade el escapado
 TICK_SECONDS = 3.0
-GROUP_TICK_SECONDS = 10.0  # Telegram admite unos 20 mensajes por minuto en cada grupo
+GROUP_TICK_SECONDS = 8.0  # Telegram admite unos 20 mensajes por minuto en cada grupo
+SAY_SECONDS, GROUP_SAY_SECONDS = 2.0, 15.0  # separación mínima entre mensajes de progreso; lo de en medio se junta
+ACK_SECONDS = 10.0
 VISIBLE_STEPS = 6
 STOP_KEYBOARD = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Detener", callback_data="stop")]])
 
@@ -43,17 +45,17 @@ def split_markdown(text: str, limit: int = CHUNK) -> list[str]:
     return [c.strip("\n") for c in chunks if c.strip()]
 
 
-async def send_markdown(bot: Bot, chat_id: int, text: str, reply_to: int | None = None) -> None:
+async def send_markdown(bot: Bot, chat_id: int, text: str, reply_to: int | None = None, silent: bool = False) -> None:
     for i, chunk in enumerate(split_markdown(text)):
         reply = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to and i == 0 else None
         formatted = markdown_to_telegram_v2(chunk)
         if len(formatted) <= TELEGRAM_LIMIT:
             try:
-                await bot.send_message(chat_id, formatted, parse_mode=ParseMode.MARKDOWN_V2, reply_parameters=reply)
+                await bot.send_message(chat_id, formatted, parse_mode=ParseMode.MARKDOWN_V2, reply_parameters=reply, disable_notification=silent)
                 continue
             except BadRequest as err:
                 logger.info("Markdown rechazado por Telegram, lo envío sin formato: %s", err)
-        await bot.send_message(chat_id, chunk, reply_parameters=reply)
+        await bot.send_message(chat_id, chunk, reply_parameters=reply, disable_notification=silent)
 
 
 async def quietly(call: Any) -> Any:
@@ -119,7 +121,10 @@ def clock(seconds: float) -> str:
 
 
 class LiveStatus:
-    """Un único mensaje que cuenta lo que pasa y al final se pliega en un resumen."""
+    """Un mensaje que cuenta lo que pasa y al final se pliega en un resumen.
+
+    Lo que Claude le dice al usuario mientras trabaja va en mensajes propios, y el estado se mueve debajo.
+    """
 
     def __init__(self, bot: Bot, chat_id: int):
         self._bot, self._chat_id = bot, chat_id
@@ -130,16 +135,58 @@ class LiveStatus:
         self._message_id: int | None = None
         self._shown = ""
         self._ticker: asyncio.Task | None = None
+        self._unsaid: list[str] = []
+        self._said_at = self._acknowledged_at = float("-inf")
+        self._lock = asyncio.Lock()  # un solo cambio a la vez: el mensaje de estado cambia de sitio
 
     async def start(self) -> None:
+        await self._post()
+        self._ticker = asyncio.create_task(self._tick())
+
+    async def _post(self) -> None:
         self._shown = self._render()
         message = await self._bot.send_message(
             self._chat_id, self._shown, parse_mode=ParseMode.HTML, reply_markup=STOP_KEYBOARD, disable_notification=True
         )
         self._message_id = message.message_id
-        self._ticker = asyncio.create_task(self._tick())
+
+    async def say(self, text: str) -> None:
+        """Escribe en el chat ya mismo, o junto con lo siguiente si acaba de escribir."""
+        if text.strip():
+            self._unsaid.append(text.strip())
+            async with self._lock:
+                await self._speak()
+
+    async def _speak(self, now: bool = False, repost: bool = True) -> bool:
+        gap = GROUP_SAY_SECONDS if self._chat_id < 0 else SAY_SECONDS
+        if not self._unsaid or not (now or time.monotonic() - self._said_at >= gap):
+            return False
+        text, self._unsaid = "\n\n".join(self._unsaid), []
+        self._said_at = time.monotonic()
+        try:
+            await send_markdown(self._bot, self._chat_id, text, silent=True)
+            if repost:
+                old = self._message_id
+                await self._post()
+                await quietly(self._bot.delete_message(self._chat_id, old))
+        except TelegramError as err:
+            logger.warning("No se pudo contar el progreso: %s", err)
+        return True
+
+    async def acknowledge(self, message_id: int) -> None:
+        """Responde a lo que llega a mitad de un trabajo, para que no parezca ignorado."""
+        if time.monotonic() - self._acknowledged_at < ACK_SECONDS:
+            return
+        self._acknowledged_at = time.monotonic()
+        intro = "Necesito que respondas antes a la pregunta de arriba." if self._waiting else "Lo veo en cuanto termine con esto:"
+        await self._bot.send_message(
+            self._chat_id, f"📥 <b>Anotado.</b> {intro}\n\n{self._render()}", parse_mode=ParseMode.HTML,
+            reply_parameters=ReplyParameters(message_id, allow_sending_without_reply=True), disable_notification=True,
+        )
 
     def step(self, name: str, args: dict[str, Any], nested: bool = False) -> None:
+        if name == "mcp__cuvo__tell_user":
+            return  # ya se ve en el chat
         action, detail = describe_tool(name, args)
         line = f"{'↳ ' if nested else ''}{action}" + (f" <code>{escape(detail)}</code>" if detail else "")
         if not self._steps or self._steps[-1] != line:
@@ -147,7 +194,8 @@ class LiveStatus:
         self._note = ""
 
     def note(self, text: str) -> None:
-        self._note = shorten(text, 220)
+        if text.strip():
+            self._note = shorten(text, 400)
 
     def waiting(self, value: bool) -> None:
         self._waiting = value
@@ -155,7 +203,7 @@ class LiveStatus:
     def _render(self) -> str:
         title = "✋ <b>Esperando tu respuesta</b>" if self._waiting else "⚡ <b>Trabajando</b>"
         if not self._steps and not self._waiting:
-            title = "💭 <b>Pensando</b>"
+            title = "💭 <b>Leyendo tu mensaje y pensando</b>"
         lines = [f"{title} · {clock(time.monotonic() - self._started)}"]
         if (hidden := len(self._steps) - VISIBLE_STEPS) > 0:
             lines.append(f"<i>{hidden} pasos antes…</i>")
@@ -172,19 +220,24 @@ class LiveStatus:
             await asyncio.sleep(GROUP_TICK_SECONDS if in_group else TICK_SECONDS)
             if not self._waiting and not in_group:
                 await quietly(self._bot.send_chat_action(self._chat_id, ChatAction.TYPING))
-            text = self._render()
-            if text != self._shown:
-                self._shown = text
-                await quietly(
-                    self._bot.edit_message_text(
-                        text, self._chat_id, self._message_id, parse_mode=ParseMode.HTML, reply_markup=STOP_KEYBOARD
+            async with self._lock:
+                if await self._speak():
+                    continue
+                text = self._render()
+                if text != self._shown:
+                    self._shown = text
+                    await quietly(
+                        self._bot.edit_message_text(
+                            text, self._chat_id, self._message_id, parse_mode=ParseMode.HTML, reply_markup=STOP_KEYBOARD
+                        )
                     )
-                )
 
     async def finish(self, icon: str, summary: str) -> None:
         if self._ticker:
             self._ticker.cancel()
             await asyncio.gather(self._ticker, return_exceptions=True)
+        async with self._lock:
+            await self._speak(now=True, repost=False)
         elapsed = clock(time.monotonic() - self._started)
         text = f"{icon} {elapsed} · {escape(summary)}"
         if self._steps:

@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock
 from telegram import Bot
 
 from app.awake import Awake
@@ -81,10 +81,13 @@ class Chat:
         self._wake.set()
         if self._worker is None or self._worker.done():
             self._worker = asyncio.create_task(self._work())
+        status = self._status  # antes de esperar: el turno de este mismo mensaje no cuenta como ocupado
+        await quietly(self._bot.set_message_reaction(self.chat_id, incoming.message_id, "✍" if status else "👀"))
+        if status:
+            await quietly(status.acknowledge(incoming.message_id))
         if not self._holding:
             self._holding = True
             await self._awake.enter()
-        await quietly(self._bot.set_message_reaction(self.chat_id, incoming.message_id, "✍" if self.busy else "👀"))
 
     def add_note(self, note: str) -> None:
         """Contexto que Claude recibirá con el próximo mensaje."""
@@ -272,6 +275,8 @@ class Chat:
                         status.step(block.name, block.input, nested)
                     elif isinstance(block, TextBlock) and not nested:
                         status.note(block.text)
+                    elif isinstance(block, ThinkingBlock) and not nested and self.chat_id > 0:  # en un grupo lo verían todos
+                        status.note(block.thinking)
         return None
 
     async def _ensure_session(self, project: str) -> ClaudeSession:
@@ -282,7 +287,7 @@ class Chat:
         if self._session and self._session_key == key and resume:
             return self._session
         await self._drop_session()
-        host = ToolHost(self._projects.ensure(project), self.send_file, self.interactions.confirm)
+        host = ToolHost(self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell)
         options = build_options(host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume)
         self._session, self._session_key = ClaudeSession(options), key
         return self._session
@@ -305,6 +310,10 @@ class Chat:
         return " · ".join(parts)
 
     # --- Avisos ----------------------------------------------------------------
+
+    async def tell(self, text: str) -> None:
+        if self._status and not self._stopping:
+            await self._status.say(text)
 
     async def send_file(self, path: Path, caption: str) -> None:
         content = path.read_bytes()
