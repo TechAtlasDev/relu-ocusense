@@ -1,0 +1,198 @@
+"""Piezas visuales: envío de Markdown, etiquetas de herramientas y estado en vivo."""
+
+import asyncio
+import logging
+import time
+from html import escape
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
+from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest, TelegramError
+
+from app.utils.formatter import markdown_to_telegram_v2
+
+logger = logging.getLogger(__name__)
+
+TELEGRAM_LIMIT = 4096
+CHUNK = 3000  # margen para los caracteres que añade el escapado
+TICK_SECONDS = 3.0
+GROUP_TICK_SECONDS = 10.0  # Telegram admite unos 20 mensajes por minuto en cada grupo
+VISIBLE_STEPS = 6
+STOP_KEYBOARD = InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Detener", callback_data="stop")]])
+
+
+def split_markdown(text: str, limit: int = CHUNK) -> list[str]:
+    """Parte un texto largo por líneas, cerrando y reabriendo los bloques de código cortados."""
+    chunks: list[str] = []
+    current, fence = "", None
+    for line in text.split("\n"):
+        while len(line) > limit:
+            line, rest = line[:limit], line[limit:]
+            chunks += [current, line]
+            current, line = "", rest
+        if len(current) + len(line) + 1 > limit:
+            chunks.append(current + ("```" if fence else ""))
+            current = f"{fence}\n" if fence else ""
+        current += line + "\n"
+        if line.lstrip().startswith("```"):
+            fence = None if fence else line.strip()
+    chunks.append(current)
+    return [c.strip("\n") for c in chunks if c.strip()]
+
+
+async def send_markdown(bot: Bot, chat_id: int, text: str, reply_to: int | None = None) -> None:
+    for i, chunk in enumerate(split_markdown(text)):
+        reply = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to and i == 0 else None
+        formatted = markdown_to_telegram_v2(chunk)
+        if len(formatted) <= TELEGRAM_LIMIT:
+            try:
+                await bot.send_message(chat_id, formatted, parse_mode=ParseMode.MARKDOWN_V2, reply_parameters=reply)
+                continue
+            except BadRequest as err:
+                logger.info("Markdown rechazado por Telegram, lo envío sin formato: %s", err)
+        await bot.send_message(chat_id, chunk, reply_parameters=reply)
+
+
+async def quietly(call: Any) -> Any:
+    """Ejecuta un adorno (reacción, edición…) cuyo fallo no debe interrumpir el trabajo."""
+    try:
+        return await call
+    except TelegramError as err:
+        logger.debug("Telegram: %s", err)
+        return None
+
+
+def shorten(text: str, size: int = 60) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= size else text[: size - 1] + "…"
+
+
+def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
+    """(acción, detalle) de una llamada a herramienta, en lenguaje llano."""
+    file = Path(str(args.get("file_path") or args.get("path") or args.get("notebook_path") or "")).name
+    match name:
+        case "Read":
+            return "📖 Leer", file
+        case "Write":
+            return "📝 Crear", file
+        case "Edit" | "NotebookEdit":
+            return "✏️ Editar", file
+        case "Bash" | "Monitor":
+            return "⌨️ Ejecutar", shorten(args.get("description") or args.get("command", ""))
+        case "Glob" | "Grep":
+            return "🔎 Buscar", shorten(args.get("pattern", ""))
+        case "WebSearch":
+            return "🌐 Buscar en internet", shorten(args.get("query", ""))
+        case "WebFetch":
+            return "🌐 Leer web", urlsplit(str(args.get("url", ""))).hostname or ""
+        case "Agent" | "Task":
+            return "🤝 Delegar", shorten(args.get("description", ""))
+        case "SandboxNetworkAccess":
+            return "🌐 Conectar a", str(args.get("host", ""))
+        case "AskUserQuestion":
+            return "💬 Preguntarte", ""
+        case "ExitPlanMode":
+            return "🗺 Presentar el plan", ""
+        case "mcp__cuvo__screenshot":
+            return "📸 Capturar", f"{file} · {'móvil' if args.get('device') == 'mobile' else 'escritorio'}"
+        case "mcp__cuvo__upload_to_cloudinary":
+            return "☁️ Subir a Cloudinary", file
+        case "mcp__cuvo__send_file":
+            return "📎 Enviarte", file
+        case "mcp__cuvo__create_github_repo":
+            return "🐙 Crear repositorio", str(args.get("name", ""))
+        case "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ToolSearch":
+            return "🗒 Organizarse", ""
+        case _:
+            return "🔧 Usar", name.removeprefix("mcp__cuvo__")
+
+
+def clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+class LiveStatus:
+    """Un único mensaje que cuenta lo que pasa y al final se pliega en un resumen."""
+
+    def __init__(self, bot: Bot, chat_id: int):
+        self._bot, self._chat_id = bot, chat_id
+        self._started = time.monotonic()
+        self._steps: list[str] = []
+        self._note = ""
+        self._waiting = False
+        self._message_id: int | None = None
+        self._shown = ""
+        self._ticker: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        self._shown = self._render()
+        message = await self._bot.send_message(
+            self._chat_id, self._shown, parse_mode=ParseMode.HTML, reply_markup=STOP_KEYBOARD, disable_notification=True
+        )
+        self._message_id = message.message_id
+        self._ticker = asyncio.create_task(self._tick())
+
+    def step(self, name: str, args: dict[str, Any], nested: bool = False) -> None:
+        action, detail = describe_tool(name, args)
+        line = f"{'↳ ' if nested else ''}{action}" + (f" <code>{escape(detail)}</code>" if detail else "")
+        if not self._steps or self._steps[-1] != line:
+            self._steps.append(line)
+        self._note = ""
+
+    def note(self, text: str) -> None:
+        self._note = shorten(text, 220)
+
+    def waiting(self, value: bool) -> None:
+        self._waiting = value
+
+    def _render(self) -> str:
+        title = "✋ <b>Esperando tu respuesta</b>" if self._waiting else "⚡ <b>Trabajando</b>"
+        if not self._steps and not self._waiting:
+            title = "💭 <b>Pensando</b>"
+        lines = [f"{title} · {clock(time.monotonic() - self._started)}"]
+        if (hidden := len(self._steps) - VISIBLE_STEPS) > 0:
+            lines.append(f"<i>{hidden} pasos antes…</i>")
+        if self._steps:
+            *done, last = self._steps[-VISIBLE_STEPS:]
+            lines += [f"✓ {s}" for s in done] + [f"▸ {last}"]
+        if self._note:
+            lines.append(f"\n<i>{escape(self._note)}</i>")
+        return "\n".join(lines)
+
+    async def _tick(self) -> None:
+        while True:
+            in_group = self._chat_id < 0
+            await asyncio.sleep(GROUP_TICK_SECONDS if in_group else TICK_SECONDS)
+            if not self._waiting and not in_group:
+                await quietly(self._bot.send_chat_action(self._chat_id, ChatAction.TYPING))
+            text = self._render()
+            if text != self._shown:
+                self._shown = text
+                await quietly(
+                    self._bot.edit_message_text(
+                        text, self._chat_id, self._message_id, parse_mode=ParseMode.HTML, reply_markup=STOP_KEYBOARD
+                    )
+                )
+
+    async def finish(self, icon: str, summary: str) -> None:
+        if self._ticker:
+            self._ticker.cancel()
+            await asyncio.gather(self._ticker, return_exceptions=True)
+        elapsed = clock(time.monotonic() - self._started)
+        text = f"{icon} {elapsed} · {escape(summary)}"
+        if self._steps:
+            body = ""
+            for line in reversed(self._steps):  # los pasos recientes tienen prioridad si no caben todos
+                if len(body) + len(line) > 3000:
+                    body = "…\n" + body
+                    break
+                body = f"{line}\n{body}"
+            text += f"\n<blockquote expandable>{body.strip()}</blockquote>"
+        await quietly(self._bot.edit_message_text(text, self._chat_id, self._message_id, parse_mode=ParseMode.HTML))
+
+    @property
+    def step_count(self) -> int:
+        return len(self._steps)

@@ -1,0 +1,14 @@
+# Solo se sube lo necesario para construir y probar. Nunca un .env.
+/*
+!/.dockerignore
+!/backend
+/backend/*
+!/backend/app
+!/backend/tests
+!/backend/deploy
+!/backend/main.py
+!/backend/pyproject.toml
+!/backend/uv.lock
+!/backend/Dockerfile
+__pycache__/
+.env*

@@ -1,0 +1,9 @@
+# Solo entra lo necesario: así ningún .env acaba en la imagen.
+*
+!backend/app
+!backend/main.py
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/tests
+**/__pycache__
+**/.env*

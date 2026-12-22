@@ -1,0 +1,338 @@
+"""El hilo entre un chat de Telegram y su sesión de Claude."""
+
+import asyncio
+import contextlib
+import logging
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+from telegram import Bot
+
+from app.awake import Awake
+from app.claude.catalog import EFFORTS, MODELS
+from app.claude.session import ClaudeSession, Prompt, build_options
+from app.claude.tools import ToolHost
+from app.config import settings
+from app.projects import Projects
+from app.state import ChatPrefs, StateStore
+from app.telegram.interactions import Interactions
+from app.telegram.ui import LiveStatus, quietly, send_markdown
+
+logger = logging.getLogger(__name__)
+
+BURST_SECONDS = 1.0  # álbumes y textos largos llegan partidos en varios mensajes
+INTERRUPT_GRACE_SECONDS = 10
+IDLE_SECONDS = 15 * 60  # después se cierra el proceso de Claude; el historial se reanuda solo
+CHECKPOINT_SECONDS = 5 * 60  # en trabajos largos, cada cuánto se copia el proyecto
+PHOTO_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+
+
+@dataclass
+class Incoming:
+    message_id: int
+    text: str = ""
+    images: list[tuple[str, bytes]] = field(default_factory=list)
+    burst: bool = False  # probablemente siga otro mensaje
+
+
+class Chat:
+    """Atiende un turno cada vez. Lo que llega mientras tanto se junta en el siguiente.
+
+    `locks` es común a todos los chats: dos de ellos nunca trabajan a la vez en la misma carpeta.
+    """
+
+    def __init__(
+        self, bot: Bot, chat_id: int, store: StateStore, projects: Projects, locks: defaultdict[str, asyncio.Lock],
+        awake: Awake | None = None,
+    ):
+        self._awake, self._holding = awake or Awake(), False
+        self._bot, self.chat_id, self._store, self._projects, self._locks = bot, chat_id, store, projects, locks
+        self.interactions = Interactions(
+            bot, chat_id, settings.APPROVAL_TIMEOUT_MINUTES * 60, self._on_waiting, self._on_plan_accepted
+        )
+        self._queue: list[Incoming] = []
+        self._wake = asyncio.Event()
+        self._worker: asyncio.Task | None = None
+        self._session: ClaudeSession | None = None
+        self._session_key: tuple | None = None
+        self._status: LiveStatus | None = None
+        self._stopping = False
+        self._notes: list[str] = []
+
+    @property
+    def busy(self) -> bool:
+        return self._status is not None
+
+    @property
+    def project_path(self) -> Path:
+        return self._projects.ensure(self.prefs.project)
+
+    @property
+    def prefs(self) -> ChatPrefs:
+        return self._store.prefs(self.chat_id)
+
+    # --- Entrada ---------------------------------------------------------------
+
+    async def submit(self, incoming: Incoming) -> None:
+        self._queue.append(incoming)
+        self._wake.set()
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._work())
+        if not self._holding:
+            self._holding = True
+            await self._awake.enter()
+        await quietly(self._bot.set_message_reaction(self.chat_id, incoming.message_id, "✍" if self.busy else "👀"))
+
+    def add_note(self, note: str) -> None:
+        """Contexto que Claude recibirá con el próximo mensaje."""
+        self._notes.append(note)
+
+    async def refresh(self) -> None:
+        """Antes de tocar el proyecto: recoge lo que haya guardado otra instancia."""
+        project = self.prefs.project
+        if not self._locks[project].locked() and await asyncio.to_thread(self._projects.vault.refresh, project):
+            await self._drop_session()
+
+    async def backup(self) -> None:
+        try:
+            await asyncio.to_thread(self._projects.vault.save, self.prefs.project)
+        except Exception:
+            logger.exception("No se pudo guardar la copia")
+            await quietly(self._bot.send_message(self.chat_id, "⚠️ No pude guardar la copia del proyecto. Mira el log."))
+
+    async def stop(self) -> bool:
+        """Detiene el turno actual y descarta lo que esté en cola."""
+        self._queue.clear()
+        if not self.busy:
+            return False
+        self._stopping = True
+        await self.interactions.cancel_all()
+        session = self._session
+        if session:
+            try:
+                await session.interrupt()
+            except Exception:
+                logger.warning("No se pudo interrumpir; cierro la sesión", exc_info=True)
+                await self._drop_session()
+            else:
+                asyncio.get_running_loop().call_later(
+                    INTERRUPT_GRACE_SECONDS, lambda: asyncio.ensure_future(self._force_stop(session))
+                )
+        return True
+
+    async def _force_stop(self, session: ClaudeSession) -> None:
+        if self._stopping and self._session is session:
+            await self._drop_session()
+
+    async def new_conversation(self) -> None:
+        self.prefs.sessions.pop(self.prefs.project, None)
+        self._store.save()
+        if not self.busy:
+            await self._drop_session()
+
+    async def close(self) -> None:
+        await self.stop()
+        if self._worker:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+        await self._drop_session()
+
+    # --- Turnos ----------------------------------------------------------------
+
+    async def _work(self) -> None:
+        try:
+            await self._loop()
+        finally:
+            self._rest()
+
+    def _rest(self) -> None:
+        if self._holding:
+            self._holding = False
+            self._awake.leave()
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await asyncio.wait_for(self._wake.wait(), IDLE_SECONDS)
+            except TimeoutError:
+                await self._drop_session()
+                if self._queue:
+                    continue
+                return
+            self._wake.clear()
+            while self._queue:
+                while self._queue and self._queue[-1].burst:
+                    size = len(self._queue)
+                    await asyncio.sleep(BURST_SECONDS)
+                    if len(self._queue) == size:
+                        break
+                batch, self._queue = self._queue, []
+                if batch:
+                    try:
+                        await self._turn(batch)
+                    except Exception:
+                        logger.exception("Error inesperado en el turno")
+                        await quietly(self._bot.send_message(self.chat_id, "😵 Algo falló por dentro. Mira el log del bot."))
+            self._rest()
+
+    async def _turn(self, batch: list[Incoming]) -> None:
+        state = self.prefs
+        project = state.project
+        notes, self._notes = self._notes, []
+        prompt = Prompt(
+            "\n\n".join([*notes, *(i.text for i in batch if i.text)]) or "Mira lo que te acabo de enviar.",
+            [image for i in batch for image in i.images],
+        )
+        reply_to = batch[-1].message_id if self.chat_id < 0 else None  # en un grupo, que se vea a qué responde
+        self._stopping = False
+        self._status = status = LiveStatus(self._bot, self.chat_id)
+        result: ResultMessage | None = None
+        failure = ""
+        try:
+            await status.start()
+            lock = self._locks[project]
+            if lock.locked():
+                status.note("Otro chat está trabajando en este proyecto. Empiezo en cuanto termine.")
+            while lock.locked() and not self._stopping:
+                await asyncio.sleep(0.3)
+            try:
+                if not self._stopping:
+                    async with lock, self._checkpoints():
+                        result = await self._ask(prompt, project, status)
+            except Exception as err:
+                await self._drop_session()
+                if not self._stopping:
+                    logger.exception("La sesión de Claude falló")
+                    failure = str(err) or type(err).__name__
+
+            if result:
+                state.sessions[project] = result.session_id
+                self._store.save()
+                if result.is_error and not self._stopping:
+                    failure = result.result or "; ".join(result.errors or []) or result.subtype
+                    logger.warning("Claude terminó con error (%s): %s", result.api_error_status, failure)
+
+            icon = "⏹" if self._stopping else "⚠️" if failure else "✅"
+            await status.finish(icon, self._summary(status, project, result))
+            if self._stopping:
+                await quietly(self._bot.send_message(self.chat_id, "Detenido. Dime cómo seguimos."))
+            elif failure:
+                await send_markdown(self._bot, self.chat_id, _explain(failure), reply_to)
+            elif result and result.result:
+                await send_markdown(self._bot, self.chat_id, result.result, reply_to)
+            reaction = "👌" if not failure else "😢"
+            for incoming in batch:
+                await quietly(self._bot.set_message_reaction(self.chat_id, incoming.message_id, reaction))
+        finally:
+            self._status = None
+            self._stopping = False
+            await self.backup()
+            await asyncio.to_thread(self._projects.vault.sync_data)
+
+    @contextlib.asynccontextmanager
+    async def _checkpoints(self):
+        async def loop() -> None:
+            while True:
+                await asyncio.sleep(CHECKPOINT_SECONDS)
+                await self.backup()
+
+        task = asyncio.create_task(loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+
+    async def _ask(self, prompt: Prompt, project: str, status: LiveStatus) -> ResultMessage | None:
+        resume = self.prefs.sessions.get(project)
+        try:
+            result = await self._stream(await self._ensure_session(project), prompt, status)
+        except Exception as err:
+            if not resume or not _lost_conversation(str(err)):
+                raise
+            result = None
+        if resume and (result is None or (result.is_error and _lost_conversation("; ".join(result.errors or [])))):
+            # El historial ya no existe en el disco: se empieza otro en vez de fallar siempre.
+            self.prefs.sessions.pop(project, None)
+            await self._drop_session()
+            result = await self._stream(await self._ensure_session(project), prompt, status)
+        return result
+
+    async def _stream(self, session: ClaudeSession, prompt: Prompt, status: LiveStatus) -> ResultMessage | None:
+        async for message in session.ask(prompt):
+            if isinstance(message, ResultMessage):
+                return message
+            if isinstance(message, AssistantMessage):
+                nested = message.parent_tool_use_id is not None
+                for block in message.content:
+                    if isinstance(block, ToolUseBlock):
+                        status.step(block.name, block.input, nested)
+                    elif isinstance(block, TextBlock) and not nested:
+                        status.note(block.text)
+        return None
+
+    async def _ensure_session(self, project: str) -> ClaudeSession:
+        """Reutiliza la sesión, o la reabre con su historial si cambió algún ajuste."""
+        state = self.prefs
+        resume = state.sessions.get(project)
+        key = (project, state.model, state.effort, state.mode)
+        if self._session and self._session_key == key and resume:
+            return self._session
+        await self._drop_session()
+        host = ToolHost(self._projects.ensure(project), self.send_file, self.interactions.confirm)
+        options = build_options(host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume)
+        self._session, self._session_key = ClaudeSession(options), key
+        return self._session
+
+    async def _drop_session(self) -> None:
+        session, self._session, self._session_key = self._session, None, None
+        if session:
+            try:
+                await session.close()
+            except Exception:
+                logger.warning("Error al cerrar la sesión de Claude", exc_info=True)
+
+    def _summary(self, status: LiveStatus, project: str, result: ResultMessage | None) -> str:
+        state = self.prefs
+        parts = [f"{status.step_count} pasos"] if status.step_count > 1 else []
+        parts += [MODELS.get(state.model, state.model), EFFORTS.get(state.effort, state.effort), f"📁 {project}"]
+        # Con el plan de Claude el coste es solo una equivalencia, así que no se muestra.
+        if settings.ANTHROPIC_API_KEY and result and result.total_cost_usd:
+            parts.append(f"~${result.total_cost_usd:.2f}")
+        return " · ".join(parts)
+
+    # --- Avisos ----------------------------------------------------------------
+
+    async def send_file(self, path: Path, caption: str) -> None:
+        content = path.read_bytes()
+        is_photo = path.suffix.lower() in PHOTO_TYPES and len(content) <= MAX_PHOTO_BYTES
+        # Telegram rechaza algunas fotos (muy alargadas, por ejemplo): esas van como archivo.
+        if is_photo and await quietly(self._bot.send_photo(self.chat_id, content, caption=caption[:1024])):
+            return
+        await self._bot.send_document(self.chat_id, content, filename=path.name, caption=caption[:1024])
+
+    def _on_waiting(self, waiting: bool) -> None:
+        if self._status:
+            self._status.waiting(waiting)
+
+    def _on_plan_accepted(self) -> None:
+        self.prefs.mode = "acceptEdits"
+        self._store.save()
+
+
+def _lost_conversation(error: str) -> bool:
+    return "No conversation found" in error
+
+
+def _explain(error: str) -> str:
+    lowered = error.lower()
+    if any(s in lowered for s in ("not logged in", "invalid api key", "authentication", "/login")):
+        return (
+            "🔑 Claude no tiene una sesión válida. En la nube, crea otro token con `claude setup-token`, "
+            "guárdalo con `deploy/set-secrets.sh` y vuelve a desplegar. En tu PC, ejecuta `claude` y usa `/login`."
+        )
+    if "sandbox" in lowered:
+        return f"🧱 No pude aislar los comandos, así que no sigo. En Linux hacen falta `bubblewrap` y `socat`.\n\n{error[:500]}"
+    return f"😕 Claude no pudo terminar:\n\n{error[:1500]}"

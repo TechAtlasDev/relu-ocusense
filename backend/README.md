@@ -1,67 +1,78 @@
-# 🛠️ Backend Técnico - CuVo Bot ⚡🤖
+# CuVo ⚡ · backend
 
-Documentación técnica y arquitectura de código para el backend del bot de Telegram **CuVo ⚡🤖**.
+Agente de programación personal por Telegram. Usa el [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), el motor de Claude Code, y corre en Cloud Run: sigue trabajando aunque tu PC esté apagada.
 
----
+## Desplegar en Cloud Run
 
-## 📌 Arquitectura del Backend
+Se despliega desde tu PC con `gcloud`, en el servicio `relu-backend`. La imagen se construye y se prueba en Google Cloud: tu conexión solo sube el código. Desde `backend/`, la primera vez:
 
-El backend está construido en **Python 3.12+** utilizando una arquitectura orientada a grafos con **LangGraph** y la API de **Google Gemini** (`gemini-3.6-flash`), integrada asíncronamente con la **Telegram Bot API**.
+1. **Google Cloud:** `bash deploy/setup-cloud.sh ID_DE_TU_PROYECTO` crea el bucket y una cuenta de servicio que solo puede usar ese bucket.
+2. **Claude:** `claude setup-token` te da un token que usa los límites de tu plan y dura un año.
+3. **Clave de acceso:** `make key` genera la clave de `/auth`.
+4. **Secretos:** `bash deploy/set-secrets.sh ID_DE_TU_PROYECTO` te los pide y los guarda en Secret Manager. Cloudinary y GitHub son opcionales.
 
-```mermaid
-graph TD
-    Telegram[📱 Telegram Bot API] <--> Handlers[📥 app/handlers/general.py]
-    Handlers <--> HistoryBuffer[📦 app/services/group_history.py: Últimos 50 mensajes]
-    Handlers <--> LLMService[⚡ app/services/llm.py: Streaming]
-    LLMService <--> LangGraph[🧠 app/services/agent.py: StateGraph ReAct]
-    LangGraph <--> Tools[⚙️ app/tools/: Calculadora / Búsqueda Web / Lector Web]
-```
+Para publicar cada versión: `bash deploy/deploy.sh ID_DE_TU_PROYECTO`. Después, en Telegram, envía `/auth` y tu clave.
 
----
+### Cómo funciona
 
-## ⚙️ Componentes Clave del Código
+- **Trabajo largo:** Cloud Run pausa lo que no atiende peticiones. Mientras un agente trabaja, el bot mantiene abierta una petición a sí mismo. Al terminar, el servicio se apaga solo; el primer mensaje después tarda unos segundos más.
+- **Memoria:** al terminar cada turno, y cada 5 minutos en los largos, copia el proyecto, su `.env` y su conversación al bucket. `node_modules` y los entornos virtuales no se copian: se reinstalan.
+- **Un solo servidor:** `max-instances=1` es obligatorio. No despliegues con agentes trabajando: la versión anterior termina lo suyo, pero no recibe tus botones.
+- **Coste:** solo se cobra mientras trabaja, también mientras espera una aprobación tuya (30 min como máximo).
 
-| Directorio / Archivo | Función Principal |
-| :--- | :--- |
-| **`main.py`** | Punto de entrada del bot (FastAPI + Webhook de Telegram). |
-| **`app/config.py`** | Gestión de configuración y secretos mediante `pydantic-settings`. |
-| **`app/services/agent.py`** | Grafo `StateGraph` de LangGraph, memoria persistente por usuario/chat (`MemorySaver`) y prompt del sistema de CuVo. |
-| **`app/services/group_history.py`** | `GroupHistoryManager`: Buffer circular en memoria con los últimos 50 mensajes por grupo. |
-| **`app/services/llm.py`** | Servicio que invoca el grafo en modo streaming (`astream`) y emite las deltas y eventos de uso de herramientas. |
-| **`app/handlers/general.py`** | Manejador de eventos de Telegram. Administra la detección de menciones/replies en grupos, inyección de contexto y streaming. |
-| **`app/tools/calculator.py`** | Herramienta `@tool` `calculate_expression` para cálculos matemáticos. |
-| **`app/tools/browser.py`** | Herramientas `@tool` `search_web` (DuckDuckGo) y `read_webpage` (extracción limpia de contenido web). |
-| **`app/utils/formatter.py`** | Formateador y balanceador de sintaxis Markdown para evitar errores de renderizado en Telegram. |
+## Probar en tu PC
 
----
+Necesitas `uv`, `git`, `bubblewrap` y `socat`; `gh` y Chromium son opcionales. Crea un bot de pruebas en [@BotFather](https://t.me/BotFather), ejecuta `make setup-env`, pon su token en `.env`, inicia sesión con `claude` y `/login`, y usa `make key` y `make dev`.
 
-## 👥 Comportamiento en Grupos de Telegram
+## Comandos
 
-- **Buffer de contexto:** CuVo registra en memoria los últimos **50 mensajes** enviados en cada grupo (`[HH:MM] @usuario: mensaje`).
-- **Filtrado pasivo:** Si los usuarios conversan entre sí sin mencionar a CuVo, el bot almacena los mensajes sin responder.
-- **Invocación inteligente:** Cuando un usuario menciona a CuVo (`@CuVoBot`, `cuvo` o mediante respuesta/reply directa), CuVo inyecta automáticamente el historial reciente previo como contexto y emite su respuesta informada.
+| Comando | Qué hace |
+| :-- | :-- |
+| `/ajustes` | Panel con proyecto, modelo, esfuerzo y modo |
+| `/proyectos`, `/nuevo nombre` | Cambiar o crear proyecto. Cada uno tiene su carpeta en `~/CuVo` y su conversación |
+| `/modelo`, `/esfuerzo`, `/modo` | Atajos a cada ajuste |
+| `/limpiar`, `/detener` | Conversación nueva; parar el trabajo en curso |
+| `/env` | Ver los nombres de las variables, o guardar con `/env NOMBRE=valor` |
+| `/salir` | Cerrar la sesión en todos los chats |
 
-> **Importante:** Para que Telegram envíe todos los mensajes del grupo al webhook, debes deshabilitar el Privacy Mode en [@BotFather](https://t.me/botfather) (`/setprivacy` -> seleccionar el bot -> `Disable`).
+También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas mientras trabaja se junta en el siguiente turno.
 
----
+## Un grupo por proyecto
 
-## 🧪 Pruebas Automatizadas
+1. Autentícate en el chat privado con `/auth`. La clave nunca se envía en un grupo.
+2. Crea un grupo y añade a CuVo. Se vincula solo a un proyecto con el nombre del grupo; `/proyectos` lo cambia.
+3. Para que lea todo lo que se habla, hazlo administrador. Así también puede borrar los mensajes con secretos. La alternativa para leer es desactivar `/setprivacy` en @BotFather y volver a añadirlo.
 
-El backend incluye una suite completa de unit tests con `pytest` y `pytest-asyncio`.
+- Llámalo con su `@usuario`, escribiendo «cuvo» o respondiendo a un mensaje suyo.
+- Lo demás queda como contexto: guarda en disco los últimos 50 mensajes que Claude no ha visto y se los da cuando lo llames.
+- Para usar una foto o un archivo que ya está en el grupo, responde a ese mensaje. Si es un `.env`, responde con `/env`.
+- Cada grupo tiene su conversación, modelo, esfuerzo y modo. Varios grupos trabajan a la vez; si dos comparten proyecto, esperan turno.
+- Solo tú das órdenes y pulsas los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
 
-```bash
-# Ejecutar todas las pruebas
-uv run pytest
+Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/claude/defaults.md`](app/claude/defaults.md). Edítalas y reinicia el bot.
 
-# Ejecutar un módulo específico
-uv run pytest tests/test_group_history.py -v
-```
+## Seguridad
 
----
+- **Acceso:** sin `/auth` nada llega al agente. La primera clave correcta vincula el bot a tu cuenta y ninguna otra puede entrar, ni con la clave. Hay bloqueo tras 5 fallos, la sesión caduca tras 12 h sin uso. Si pierdes la clave o cambias de cuenta, genera otra con `make key`, guárdala con `deploy/set-secrets.sh` y despliega (en tu PC, `make reset-owner`). Si otra persona lo añade a un grupo, se va.
+- **Comandos:** corren en el sandbox de Claude Code. Escriben solo en el proyecto, y salir a internet (salvo npm y PyPI) o del sandbox pide permiso. En modo Autónomo decide un revisor automático en vez de ti. Si el servidor no permite aislar, pide permiso para cada comando.
+- **Secretos:** los `.env` se guardan con permisos `0600` y fuera de git; en la nube, también en tu bucket privado. Los del propio bot se retiran del entorno al arrancar. Las herramientas de archivos no pueden abrirlos y los comandos que los nombran piden permiso.
+- **Configuración aislada:** no carga ajustes, hooks ni conectores tuyos o de repositorios clonados.
 
-## 🐳 Contenedor Docker para Cloud Run
+Límites que conviene conocer:
 
-El archivo `Dockerfile` en este directorio compila una imagen ligera basada en `python:3.12-slim` e instala las dependencias en el sistema con `uv pip install --system`.
+- Quien administre tu proyecto de Google Cloud puede leer el bucket y los secretos del servicio.
+- El sandbox reduce daños, pero [no es una frontera de seguridad](https://code.claude.com/docs/en/sandboxing). No abras proyectos en los que no confíes.
+- Un programa del proyecto sí puede leer su `.env`, porque lo necesita para funcionar. Un comando que no lo nombre podría mostrarlo.
+- Los chats con bots no van cifrados de extremo a extremo. El bot borra los mensajes con claves, pero pasan por Telegram. Evita mandar secretos de producción.
 
-- **Puerto Expuesto:** `8080` (configurado mediante la variable `PORT`).
-- **Comando de Ejecución:** `python main.py`.
+## Código
+
+| Ruta | Responsabilidad |
+| :-- | :-- |
+| `app/auth.py`, `app/state.py` | Acceso y estado persistente (`~/.local/share/cuvo`) |
+| `app/projects.py`, `app/envfile.py` | Carpetas de proyecto y variables de entorno |
+| `app/cloud.py`, `app/awake.py`, `app/vault.py` | Webhook, instancia activa y copia en el bucket |
+| `app/claude/` | Sesión, límites, herramientas propias y capturas |
+| `app/telegram/` | Comandos, grupos, panel, aprobaciones y estado en vivo |
+
+`make test` ejecuta los tests. Los de `tests/test_agent_limits.py` usan el motor real de Claude Code y su sandbox contra un modelo simulado, así que no gastan nada.

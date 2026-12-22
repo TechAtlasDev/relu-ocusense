@@ -1,4 +1,4 @@
-.PHONY: help install setup-env dev test clean
+.PHONY: help install setup-env key reset-owner dev test clean
 
 # Color output helpers
 GREEN  := \033[0;32m
@@ -21,7 +21,13 @@ setup-env: ## Crea el archivo .env a partir de .env.example si no existe
 		echo ".env ya existe"; \
 	fi
 
-dev: setup-env ## Ejecuta el bot de Telegram en modo desarrollo
+key: ## Genera tu clave de /auth
+	@uv run python -m app.cli keygen
+
+reset-owner: ## Desvincula la cuenta de Telegram actual
+	@uv run python -m app.cli reset-owner
+
+dev: setup-env ## Ejecuta el bot en esta terminal
 	uv run python main.py
 
 test: ## Ejecuta la suite de pruebas unitarias con pytest

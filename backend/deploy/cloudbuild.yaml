@@ -1,0 +1,17 @@
+# Construye la imagen, pasa todos los tests dentro de ella y la guarda solo si pasan.
+steps:
+  - id: imagen
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, $_IMAGE, -f, backend/Dockerfile, .]
+  - id: tests
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        printf 'FROM %s\nUSER root\nRUN uv pip install -q --no-cache --python .venv/bin/python pytest pytest-asyncio && chown cuvo .\nCOPY --chown=cuvo backend/tests tests\nUSER cuvo\n' "$_IMAGE" > /tmp/Dockerfile
+        docker build -q -t pruebas -f /tmp/Dockerfile . &&
+        docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+          --security-opt systempaths=unconfined pruebas .venv/bin/python -m pytest -q -p no:cacheprovider
+images: [$_IMAGE]
+timeout: 1800s

@@ -10,6 +10,11 @@ def _escape_plain(text: str) -> str:
     return re.sub(r'([_*\[\]()~`>#+\-=|{}.!\\])', r'\\\1', text)
 
 
+def _escape_code(code: str) -> str:
+    """Dentro del código, MarkdownV2 solo exige escapar la barra invertida y el acento grave."""
+    return code.replace("\\", "\\\\").replace("`", "\\`")
+
+
 def _convert_non_code(text: str) -> str:
     """
     Convierte un segmento de texto plano (sin bloques de código)
@@ -60,7 +65,7 @@ def _convert_non_code(text: str) -> str:
         phs[key] = f"`{expr}`"
         return key
 
-    text = re.sub(r"\$([^$\n]+)\$", lambda m: _latex(m.group(1)), text)
+    text = re.sub(r"\$(?=\S)([^$\n]+)(?<=\S)\$(?!\w)", lambda m: _latex(m.group(1)), text)
     text = re.sub(
         r"\\\((.+?)\\\)", lambda m: _latex(m.group(1)), text, flags=re.DOTALL
     )
@@ -150,7 +155,7 @@ def markdown_to_telegram_v2(text: str) -> str:
 
     def _protect_code_block(m: re.Match) -> str:
         lang = (m.group(1) or "").strip()
-        code = m.group(2).rstrip("\n")
+        code = _escape_code(m.group(2).rstrip("\n"))
         key = f"\x01CB{cb_count[0]}\x01"
         cb_count[0] += 1
         prefix = f"```{lang}\n" if lang else "```\n"
@@ -166,7 +171,7 @@ def markdown_to_telegram_v2(text: str) -> str:
     def _protect_inline(m: re.Match) -> str:
         key = f"\x01IC{ic_count[0]}\x01"
         ic_count[0] += 1
-        inline_codes[key] = f"`{m.group(1)}`"
+        inline_codes[key] = f"`{_escape_code(m.group(1))}`"
         return key
 
     text = re.sub(r"`([^`\n]+)`", _protect_inline, text)

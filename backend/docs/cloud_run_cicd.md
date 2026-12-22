@@ -1,3 +1,5 @@
+> **Histórico.** Describe el despliegue del bot anterior. El actual está en el [README](../README.md).
+
 # ☁️ Guía de Despliegue en Google Cloud Run & CI/CD
 
 Documentación para el despliegue automatizado del backend de **ReLU** en **Google Cloud Run** usando **GitHub Actions**.

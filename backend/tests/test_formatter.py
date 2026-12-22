@@ -1,9 +1,7 @@
 """
 Tests para app.utils.formatter — conversión de Markdown estándar a MarkdownV2 de Telegram.
 """
-import pytest
 from app.utils.formatter import markdown_to_telegram_v2, sanitize_markdown
-
 
 # ---------------------------------------------------------------------------
 # Texto plano — caracteres reservados de MarkdownV2 deben escaparse

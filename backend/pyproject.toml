@@ -1,21 +1,17 @@
 [project]
-name = "backend"
-version = "0.1.0"
-description = "Add your description here"
+name = "cuvo"
+version = "0.2.0"
+description = "Agente de programación personal por Telegram, con Claude"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "beautifulsoup4>=4.15.0",
-    "duckduckgo-search>=8.1.1",
-    "fastapi>=0.141.1",
-    "httpx>=0.28.1",
-    "langchain-core>=1.5.3",
-    "langchain-google-genai>=4.3.2",
-    "langgraph>=1.2.10",
+    "claude-agent-sdk>=0.2.201",
+    "cloudinary>=1.49.0",
     "pydantic-settings>=2.14.2",
-    "python-dotenv>=1.2.2",
-    "python-telegram-bot>=22.8",
-    "uvicorn>=0.52.1",
+    "httpx>=0.28",
+    "python-telegram-bot[rate-limiter]>=22.8",
+    "starlette>=1.0",
+    "uvicorn>=0.40",
 ]
 
 [tool.pytest.ini_options]
