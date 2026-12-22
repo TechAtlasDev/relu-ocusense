@@ -39,11 +39,13 @@ def adopt_key(store, key_hash: str) -> None:
 
 
 def build_server(app, vault, awake, url: str):
+    import httpx
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import PlainTextResponse, Response, StreamingResponse
     from starlette.routing import Route
     from telegram import Update
+    from telegram.error import TelegramError
 
     from app import demos
     from app.awake import derive
@@ -65,6 +67,10 @@ def build_server(app, vault, awake, url: str):
                 seen.append(update.update_id)
                 await asyncio.to_thread(vault.claim)
                 await app.process_update(update)
+                try:  # de paso, por si algún despertador se perdió
+                    await app.bot_data["cuvo"].ring()
+                except (TelegramError, httpx.HTTPError):
+                    logger.exception("No se pudieron revisar los recordatorios")
                 await asyncio.to_thread(vault.sync_data)
         return Response()
 
@@ -72,6 +78,21 @@ def build_server(app, vault, awake, url: str):
         if (status := awake.check(request.headers)) != 200:
             return Response(status_code=status)
         return StreamingResponse(awake.serve(request.headers.get("x-cuvo-hold", "")), media_type="application/octet-stream")
+
+    async def reminders(request: Request) -> Response:
+        given = request.headers.get("x-cuvo-key", "")
+        if not hmac.compare_digest(given.encode(), derive(app.bot.token, "reminders").encode()):
+            return Response(status_code=403)
+        async with one_at_a_time:
+            await asyncio.to_thread(vault.claim)
+            try:
+                await app.bot_data["cuvo"].ring()
+            except (TelegramError, httpx.HTTPError):
+                logger.exception("Algún recordatorio no salió; Cloud Tasks lo reintentará")
+                return Response(status_code=503)
+            finally:
+                await asyncio.to_thread(vault.sync_data)
+        return Response()
 
     async def demo(request: Request) -> Response:
         path = demos.clean_path(request.path_params["path"])
@@ -100,6 +121,7 @@ def build_server(app, vault, awake, url: str):
     routes = [
         Route("/", health), Route("/health", health), Route("/awake", stay_awake),
         Route("/telegram", webhook, methods=["POST"]),
+        Route("/reminders", reminders, methods=["POST"]),
         Route("/demo/{code}/{path:path}", demo),
     ]
     return Starlette(routes=routes, lifespan=lifespan)
@@ -110,6 +132,7 @@ def serve(settings) -> None:
 
     from app.awake import Awake, derive
     from app.claude.policy import isolated
+    from app.reminders import cloud_alarm
     from app.state import StateStore
     from app.telegram.bot import create_app
     from app.vault import Vault
@@ -127,7 +150,10 @@ def serve(settings) -> None:
 
     async def main() -> None:
         awake = Awake(url, derive(token, "awake"))
-        server = build_server(create_app(store, vault, awake), vault, awake, url)
+        app = create_app(store, vault, awake)
+        if settings.TASKS_QUEUE:
+            app.bot_data["cuvo"].reminders.arm = cloud_alarm(settings.TASKS_QUEUE, url, derive(token, "reminders"))
+        server = build_server(app, vault, awake, url)
         # Cloud Run da 10 segundos entre el aviso de apagado y el corte.
         config = uvicorn.Config(server, host="0.0.0.0", port=settings.PORT, timeout_graceful_shutdown=1, access_log=False)
         await uvicorn.Server(config).serve()

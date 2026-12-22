@@ -116,6 +116,12 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "🧩 Guardar skill", str(args.get("name", ""))
         case "mcp__cuvo__delete_skill":
             return "🧩 Borrar skill", str(args.get("name", ""))
+        case "mcp__cuvo__set_reminder":
+            return "⏰ Programar", shorten(args.get("text", ""))
+        case "mcp__cuvo__list_reminders":
+            return "⏰ Ver recordatorios", ""
+        case "mcp__cuvo__cancel_reminder":
+            return "⏰ Borrar recordatorio", ""
         case "Skill":
             return "🧩 Usar skill", str(args.get("skill", "")).removeprefix("cuvo:")
         case "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ToolSearch":

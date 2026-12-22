@@ -19,12 +19,18 @@ if grep -qx cuvo-cloudinary-url <<<"$saved"; then secrets+=",CLOUDINARY_URL=cuvo
 [ -n "${2:-}" ] || gcloud builds submit --project="$project" --config=backend/deploy/cloudbuild.yaml --substitutions="_IMAGE=$image,_CACHE=${image%:*}:latest" .
 
 url=$(gcloud run services describe "$service" --project="$project" --region="$region" --format='value(status.url)')
+vars="WEBHOOK_URL=$url,BACKUP_DIR=/bucket"
+if gcloud tasks queues describe cuvo --project="$project" --location="$region" >/dev/null 2>&1; then
+  vars+=",TASKS_QUEUE=projects/$project/locations/$region/queues/cuvo"
+else
+  echo "Aviso: sin la cola «cuvo» no habrá recordatorios. Créala con deploy/setup-cloud.sh" >&2
+fi
 # TELEGRAM_BOT_TOKEN ya está en el servicio y se conserva.
 # max-instances=1: una sola instancia tiene los proyectos y las conversaciones.
 # beta: los discos temporales aún no están en el comando estable.
 gcloud beta run deploy "$service" --quiet --project="$project" --region="$region" --image="$image" \
   --service-account="cuvo-agent@$project.iam.gserviceaccount.com" \
-  --update-env-vars="WEBHOOK_URL=$url,BACKUP_DIR=/bucket" --update-secrets="$secrets" \
+  --update-env-vars="$vars" --update-secrets="$secrets" \
   --remove-env-vars=GEMINI_API_KEY,USE_WEBHOOK,WEBHOOK_SECRET_TOKEN \
   --allow-unauthenticated --execution-environment=gen2 --cpu=2 --memory=4Gi --cpu-boost \
   --min-instances=0 --max-instances=1 --max=1 --concurrency=80 --timeout=3600 --cpu-throttling \

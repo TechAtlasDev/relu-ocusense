@@ -6,7 +6,7 @@ Agente de programación personal por Telegram. Usa el [Claude Agent SDK](https:/
 
 Se despliega desde tu PC con `gcloud`, en el servicio `relu-backend`. La imagen se construye y se prueba en Google Cloud: tu conexión solo sube el código. Desde `backend/`, la primera vez:
 
-1. **Google Cloud:** `bash deploy/setup-cloud.sh ID_DE_TU_PROYECTO` crea el bucket y una cuenta de servicio que solo puede usar ese bucket.
+1. **Google Cloud:** `bash deploy/setup-cloud.sh ID_DE_TU_PROYECTO` crea el bucket, la cola de avisos y una cuenta de servicio que solo puede usar esas dos cosas.
 2. **Claude:** `claude setup-token` te da un token que usa los límites de tu plan y dura un año.
 3. **Clave de acceso:** `make key` genera la clave de `/auth`.
 4. **Secretos:** `bash deploy/set-secrets.sh ID_DE_TU_PROYECTO` te los pide y los guarda en Secret Manager. Cloudinary es opcional.
@@ -33,6 +33,7 @@ Necesitas `uv`, `git`, `bubblewrap` y `socat`; Chromium es opcional. Crea un bot
 | `/modelo`, `/esfuerzo`, `/modo` | Atajos a cada ajuste |
 | `/limpiar`, `/detener` | Conversación nueva; parar el trabajo en curso |
 | `/env` | Ver los nombres de las variables, o guardar con `/env NOMBRE=valor` |
+| `/recordatorios` | Ver y borrar los avisos programados de este chat |
 | `/contexto` | Ver y borrar lo que recuerda siempre. `/contexto texto` añade para este chat; `/contexto global texto`, para todos |
 | `/skills` | Ver y borrar las tareas que ha aprendido |
 | `/demo` | Ver o retirar la demo pública del proyecto |
@@ -54,6 +55,12 @@ También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas m
 - Solo tus cuentas dan órdenes y pulsan los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
 
 Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/claude/defaults.md`](app/claude/defaults.md). Edítalas y reinicia el bot.
+
+## Recordatorios
+
+«Recuérdame en 20 minutos…», «cada día a las 9 dime…», «de lunes a viernes cada 2 horas, de 9 a 18…» o «el día 5 de cada mes…». Llegan al chat donde los pides, aunque el bot esté apagado, y puedes posponerlos o dejar de repetirlos con un botón. Solo envían texto: no ponen a trabajar a Claude ni gastan de tu plan.
+
+En la nube los dispara la cola `cuvo` de Cloud Tasks, que crea `deploy/setup-cloud.sh`. La hora es la de `TIMEZONE` (`America/Lima`). Tras un rato sin uso pueden llegar unos segundos tarde.
 
 ## Memoria y skills
 
@@ -95,6 +102,7 @@ Límites que conviene conocer:
 | `app/projects.py`, `app/envfile.py` | Carpetas de proyecto y variables de entorno |
 | `app/cloud.py`, `app/awake.py`, `app/vault.py` | Webhook, instancia activa y copia en el bucket |
 | `app/memory.py` | Instrucciones permanentes y skills |
+| `app/reminders.py` | Recordatorios y su despertador |
 | `app/demos.py` | Demos públicas |
 | `app/claude/` | Sesión, límites, herramientas propias y capturas |
 | `app/telegram/` | Comandos, grupos, panel, aprobaciones y estado en vivo |

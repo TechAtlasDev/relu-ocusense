@@ -21,6 +21,7 @@ from telegram import (
     User,
 )
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import (
     AIORateLimiter,
     Application,
@@ -39,6 +40,7 @@ from app.awake import Awake
 from app.config import settings
 from app.memory import GLOBAL, Memory
 from app.projects import INBOX, Projects, is_env_file, slugify
+from app.reminders import Reminder, Reminders, local_alarm
 from app.state import StateStore
 from app.telegram import panel
 from app.telegram.chat import Chat, Incoming
@@ -64,6 +66,7 @@ OWNER_COMMANDS = [
     BotCommand("modo", "Qué puede hacer sin preguntar"),
     BotCommand("limpiar", "Empezar una conversación nueva"),
     BotCommand("detener", "Parar lo que está haciendo"),
+    BotCommand("recordatorios", "Avisos programados"),
     BotCommand("contexto", "Instrucciones que recuerdo siempre"),
     BotCommand("skills", "Tareas que he aprendido a hacer"),
     BotCommand("demo", "Ver o retirar la demo del proyecto"),
@@ -94,6 +97,8 @@ class CuVoBot:
         self.history = GroupHistory(settings.DATA_DIR)
         self.memory = Memory(settings.DATA_DIR)
         self.projects.vault.on_reload += [store.reload, self.history.reload, self.memory.reload]
+        self.reminders = Reminders(settings.DATA_DIR)
+        self.projects.vault.on_reload.append(self.reminders.reload)
         self._awake = awake
         self._chats: dict[int, Chat] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -103,7 +108,7 @@ class CuVoBot:
     def chat(self, chat_id: int) -> Chat:
         if chat_id not in self._chats:
             self._chats[chat_id] = Chat(
-                self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake, self.memory
+                self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake, self.memory, self.reminders
             )
         return self._chats[chat_id]
 
@@ -263,6 +268,7 @@ class CuVoBot:
             self.store.migrate(old, new)
             self.history.migrate(old, new)
             self.memory.migrate(old, new)
+            self.reminders.migrate(old, new)
 
     # --- Entrar y salir ----------------------------------------------------------------
 
@@ -355,6 +361,7 @@ class CuVoBot:
             if self.auth.remove(user_id):
                 if chat := self._chats.pop(user_id, None):
                     await chat.close()
+                self.reminders.forget_chat(user_id)
                 await quietly(self.app.bot.delete_my_commands(scope=BotCommandScopeChat(user_id)))
             await self._edit(query, panel.accounts(self.auth.approved()))
 
@@ -412,13 +419,15 @@ class CuVoBot:
             await quietly(query.answer("Demo retirada" if removed else "Ya no estaba publicada."))
             await quietly(query.edit_message_text("🌐 Demo retirada. Su enlace ya no funciona."))
         elif action == "forget":
-            text = await chat.update_memory(lambda: self.memory.remove(rest, chat.chat_id))
+            text = await chat.update(lambda: self.memory.remove(rest, chat.chat_id))
             await quietly(query.answer("Olvidada" if text else "Ya no estaba."))
             await self._edit(query, panel.memory(self.memory, chat.chat_id))
             if text:  # por si fue sin querer
                 await self.app.bot.send_message(chat.chat_id, f"🧠 Olvidé: <code>{escape(text)}</code>", parse_mode=ParseMode.HTML)
         elif action == "account":
             await self._on_account_button(query, rest)
+        elif action == "reminder":
+            await self._on_reminder_button(query, chat, rest)
         elif action == "skill":
             await self._on_skill_button(query, chat, rest)
         elif action == "view":
@@ -439,6 +448,49 @@ class CuVoBot:
     async def _edit(query: CallbackQuery, view: tuple[str, InlineKeyboardMarkup | None]) -> None:
         await quietly(query.edit_message_text(view[0], parse_mode=ParseMode.HTML, reply_markup=view[1]))
 
+    # --- Recordatorios -----------------------------------------------------------------
+
+    async def ring(self) -> None:
+        """Suena el despertador: envía lo que ya toca y pone el siguiente."""
+        await self.reminders.deliver(self._send_reminder)
+
+    async def _send_reminder(self, rid: str, item: Reminder) -> bool:
+        rows = [[InlineKeyboardButton(f"😴 {label}", callback_data=f"reminder:snooze:{minutes}")
+                 for label, minutes in (("10 min", 10), ("1 hora", 60), ("Mañana", 24 * 60))]]
+        if item.repeats:
+            rows.append([InlineKeyboardButton("🔕 No repetir más", callback_data=f"reminder:stop:{rid}")])
+        try:
+            await self.app.bot.send_message(item.chat_id, f"⏰ {item.text}", reply_markup=InlineKeyboardMarkup(rows))
+        except (Forbidden, BadRequest) as err:
+            logger.warning("Quito un recordatorio que no se puede entregar: %s", err)
+            return False
+        return True
+
+    async def list_reminders(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        text, keyboard = panel.reminders(self.reminders, update.effective_chat.id)
+        await update.message.reply_html(text, reply_markup=keyboard)
+
+    async def _on_reminder_button(self, query: CallbackQuery, chat: Chat, rest: str) -> None:
+        action, _, value = rest.partition(":")
+        if action == "snooze" and value.isdigit():
+            text = (getattr(query.message, "text", "") or "").removeprefix("⏰").strip()
+            item = Reminder(chat.chat_id, text, next=time.time() + int(value) * 60)
+            try:
+                await chat.schedule(item)
+            except ValueError as err:
+                await quietly(query.answer(str(err), show_alert=True))
+                return
+            await quietly(query.answer(f"😴 Te aviso {item.when()}"))
+            await quietly(query.edit_message_reply_markup(None))
+        elif action == "stop":
+            stopped = await chat.update(lambda: self.reminders.remove(value, chat.chat_id))
+            await quietly(query.answer("🔕 No se repetirá" if stopped else "Ya no estaba."))
+            await quietly(query.edit_message_reply_markup(None))
+        elif action == "delete":
+            removed = await chat.update(lambda: self.reminders.remove(value, chat.chat_id))
+            await quietly(query.answer("Borrado" if removed else "Ya no estaba."))
+            await self._edit(query, panel.reminders(self.reminders, chat.chat_id))
+
     # --- Memoria y skills --------------------------------------------------------------
 
     async def context(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -452,7 +504,7 @@ class CuVoBot:
                 return
         if body:
             try:
-                await chat.update_memory(lambda: self.memory.add(scope, body))
+                await chat.update(lambda: self.memory.add(scope, body))
             except ValueError as err:
                 await message.reply_text(f"⚠️ {err}")
                 return
@@ -479,7 +531,7 @@ class CuVoBot:
             await self._edit(query, panel.delete_skill(name))
             return
         elif action == "delete":
-            await chat.update_memory(lambda: self.memory.remove_skill(name))
+            await chat.update(lambda: self.memory.remove_skill(name))
             await quietly(query.answer("Skill borrada"))
         await self._edit(query, panel.skills(self.memory, project))
 
@@ -652,6 +704,9 @@ async def check_webhook(app: Application) -> None:
             "Crea otro bot con @BotFather y usa su token, o pon TAKE_OVER_WEBHOOK=true para desconectar aquel."
         )
     await set_public_commands(app)
+    bot = app.bot_data["cuvo"]
+    bot.reminders.arm = local_alarm(bot.ring)
+    await bot.ring()
 
 
 async def set_public_commands(app: Application) -> None:
@@ -689,6 +744,7 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["env"], bot.env),
         (["demo"], bot.demo),
         (["contexto"], bot.context),
+        (["recordatorios"], bot.list_reminders),
         (["skills"], bot.skills),
         (["cuentas"], bot.accounts),
         (["salir", "logout"], bot.logout),

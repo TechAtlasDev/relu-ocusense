@@ -8,6 +8,7 @@ from app.claude.catalog import EFFORTS, MODELS, MODES
 from app.config import settings
 from app.memory import GLOBAL, Memory
 from app.projects import Projects, slugify
+from app.reminders import Reminders
 from app.state import Account, ChatPrefs
 from app.telegram.ui import shorten
 
@@ -101,6 +102,23 @@ def skills(store: Memory, project: str) -> View:
 def delete_skill(name: str) -> View:
     rows = [[_button("🗑 Sí, borrar", f"skill:delete:{name}"), _button("‹ Volver", "skill:list")]]
     return f"🧩 ¿Borro la skill <b>{escape(name)}</b>? No se puede deshacer.", InlineKeyboardMarkup(rows)
+
+
+def reminders(store: Reminders, chat_id: int) -> View:
+    items = store.of(chat_id)
+    size = min(200, 2500 // max(1, len(items)))
+    lines = [
+        f"{i}. <b>{escape(shorten(item.text, size))}</b>\n{item.describe()} · próximo: {item.when()}"
+        for i, item in enumerate(items.values(), 1)
+    ] or ["<i>No hay ninguno.</i>"]
+    if store.arm:
+        lines.append("Para crear uno, dime «recuérdame a las 9 am…» o «cada 2 horas dime que…».")
+    else:
+        lines.append("⚠️ Los avisos no están activados en este servidor.")
+    buttons = [_button(f"🗑 {i}", f"reminder:delete:{rid}") for i, rid in enumerate(items, 1)]
+    return "⏰ <b>Avisos de este chat</b>\n\n" + "\n\n".join(lines), InlineKeyboardMarkup(
+        [buttons[i : i + 5] for i in range(0, len(buttons), 5)]
+    )
 
 
 def accounts(approved: dict[int, Account]) -> View:

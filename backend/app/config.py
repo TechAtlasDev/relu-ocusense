@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     BACKUP_DIR: Path | None = None
     ACCESS_KEY_HASH: str = Field("", pattern=r"^([0-9a-f]{64})?$")
     PORT: int = 8080
+    # Cola de Cloud Tasks que despierta al bot: projects/…/locations/…/queues/cuvo. Sin ella no hay recordatorios en la nube.
+    TASKS_QUEUE: str = ""
 
     WORKSPACE_DIR: Path = Path.home() / "CuVo"
     DATA_DIR: Path = Path.home() / ".local" / "share" / "cuvo"
@@ -36,6 +38,8 @@ class Settings(BaseSettings):
     TAKE_OVER_WEBHOOK: bool = False
     # Ruta de Chrome/Chromium para las capturas; vacío = detectar.
     CHROME_PATH: str = ""
+    # Zona horaria de los recordatorios.
+    TIMEZONE: str = "America/Lima"
     LOG_LEVEL: str = "INFO"
 
     model_config = SettingsConfigDict(

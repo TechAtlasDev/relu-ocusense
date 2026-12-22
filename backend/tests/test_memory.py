@@ -22,7 +22,7 @@ def toolbox(chat, monkeypatch):
         asked.append(f"{action}\n{detail}")
         return chat.says_yes
 
-    tools.build(tools.ToolHost(chat.project_path, None, confirm, None, chat._memory, chat.chat_id, chat.update_memory))
+    tools.build(tools.ToolHost(chat.project_path, None, confirm, None, chat._memory, chat.chat_id, chat.update, chat._reminders, chat.schedule))
     return found, asked
 
 

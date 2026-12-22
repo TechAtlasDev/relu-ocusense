@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -17,6 +19,7 @@ from app.claude.screenshot import DEVICES, capture
 from app.config import settings
 from app.memory import GLOBAL, Memory, Skill
 from app.projects import inside, is_env_file
+from app.reminders import DAYS, Reminder, Reminders, now_text, zone
 
 SERVER = "cuvo"
 MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif", ".svg", ".mp4", ".webm", ".mov"}
@@ -33,7 +36,9 @@ class ToolHost:
     tell: Callable[[str], Awaitable[None]]
     memory: Memory
     chat_id: int
-    update: Callable[[Callable[[], Any]], Awaitable[Any]]  # aplica un cambio en la memoria y lo guarda
+    update: Callable[[Callable[[], Any]], Awaitable[Any]]  # aplica un cambio en los ajustes y lo guarda
+    reminders: Reminders
+    schedule: Callable[[Reminder], Awaitable[str]]
 
 
 def _text(message: str, error: bool = False) -> dict[str, Any]:
@@ -134,6 +139,8 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
         tools.append(upload_to_cloudinary)
 
     tools += _memory_tools(host)
+    if host.reminders.arm:
+        tools += _reminder_tools(host)
     if site := demos.configured():
 
         @tool(
@@ -270,3 +277,59 @@ def _memory_tools(host: ToolHost) -> list[Any]:
         return _text("Borrada.")
 
     return [remember, forget, save_skill, delete_skill]
+
+
+def _reminder_tools(host: ToolHost) -> list[Any]:
+    @tool(
+        "set_reminder",
+        "Programa un mensaje para el usuario en este chat, aunque no estés trabajando. Elige UNA forma: `in_minutes` o `at` para "
+        "una sola vez; `time` para repetir a una hora (cada día, o solo en `days` o `month_day`); `every_minutes` para repetir cada "
+        "cierto tiempo, con `start` y `end` si solo es en un horario. Solo envía el texto: no ejecuta tareas.",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Lo que leerá el usuario, tal cual."},
+                "in_minutes": {"type": "integer", "minimum": 1},
+                "at": {"type": "string", "description": "Fecha y hora local: YYYY-MM-DD HH:MM"},
+                "time": {"type": "string", "description": "HH:MM, 24 horas"},
+                "days": {"type": "array", "items": {"type": "string", "enum": DAYS}},
+                "month_day": {"type": "integer", "minimum": 1, "maximum": 31},
+                "every_minutes": {"type": "integer", "minimum": 5},
+                "start": {"type": "string", "description": "HH:MM"},
+                "end": {"type": "string", "description": "HH:MM"},
+            },
+            "required": ["text"],
+        },
+    )
+    async def set_reminder(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if sum(bool(args.get(name)) for name in ("in_minutes", "at", "time", "every_minutes")) != 1:
+                raise ValueError("Indica exactamente una de estas: in_minutes, at, time o every_minutes.")
+            item = Reminder(
+                host.chat_id, args["text"], time=args.get("time", ""), days=sorted({DAYS.index(d) for d in args.get("days") or []}),
+                month_day=args.get("month_day") or 0, every=args.get("every_minutes") or 0,
+                start=args.get("start", ""), end=args.get("end", ""),
+            )
+            if args.get("in_minutes"):
+                item.next = time.time() + args["in_minutes"] * 60
+            elif args.get("at"):
+                try:
+                    item.next = datetime.strptime(args["at"], "%Y-%m-%d %H:%M").replace(tzinfo=zone()).timestamp()
+                except ValueError:
+                    raise ValueError("Escribe la fecha así: 2026-12-31 09:00.") from None
+            rid = await host.schedule(item)
+        except ValueError as err:
+            return _text(str(err), error=True)
+        return _text(f"Programado con el código {rid}: {item.describe()}. Próximo aviso: {item.when()}. Confírmaselo al usuario.")
+
+    @tool("list_reminders", "Los recordatorios de este chat, con sus códigos, y la hora actual.", {})
+    async def list_reminders(_args: dict[str, Any]) -> dict[str, Any]:
+        lines = [f"- [{r}] {i.describe()}; próximo: {i.when()}. Texto: {i.text}" for r, i in host.reminders.of(host.chat_id).items()]
+        return _text("\n".join([f"Ahora: {now_text()}", *(lines or ["No hay ninguno."])]))
+
+    @tool("cancel_reminder", "Borra un recordatorio de este chat por su código. Para cambiar uno, bórralo y crea otro.", {"id": str})
+    async def cancel_reminder(args: dict[str, Any]) -> dict[str, Any]:
+        item = await host.update(lambda: host.reminders.remove(args["id"], host.chat_id))
+        return _text(f"Borrado: {item.text}" if item else "No hay ninguno con ese código.", error=item is None)
+
+    return [set_reminder, list_reminders, cancel_reminder]

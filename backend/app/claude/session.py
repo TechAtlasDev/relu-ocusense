@@ -13,6 +13,7 @@ from claude_agent_sdk.types import CanUseTool
 from app.claude import policy, tools
 from app.config import settings
 from app.memory import Skill, write_plugin
+from app.reminders import now_text
 
 logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = (Path(__file__).parent / "defaults.md").read_text("utf-8")
@@ -28,7 +29,7 @@ class Prompt:
             {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(data).decode()}}
             for mime, data in self.images
         ]
-        return [*blocks, {"type": "text", "text": self.text}]
+        return [*blocks, {"type": "text", "text": f"[Ahora: {now_text()}]"}, {"type": "text", "text": self.text}]
 
 
 def build_options(

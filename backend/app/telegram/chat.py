@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock
 from telegram import Bot
 
@@ -20,6 +21,7 @@ from app.claude.tools import ToolHost
 from app.config import settings
 from app.memory import Memory
 from app.projects import Projects
+from app.reminders import Reminder, Reminders
 from app.state import ChatPrefs, StateStore
 from app.telegram.interactions import Interactions
 from app.telegram.ui import LiveStatus, quietly, send_markdown
@@ -51,8 +53,10 @@ class Chat:
     def __init__(
         self, bot: Bot, chat_id: int, store: StateStore, projects: Projects, locks: defaultdict[str, asyncio.Lock],
         awake: Awake | None = None, memory: Memory | None = None,
+        reminders: Reminders | None = None,
     ):
         self._memory = memory or Memory(store.path.parent)
+        self._reminders = reminders or Reminders(store.path.parent)
         self._awake, self._holding = awake or Awake(), False
         self._bot, self.chat_id, self._store, self._projects, self._locks = bot, chat_id, store, projects, locks
         self.interactions = Interactions(
@@ -301,7 +305,7 @@ class Chat:
         await self._drop_session()
         host = ToolHost(
             self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell,
-            self._memory, self.chat_id, self.update_memory,
+            self._memory, self.chat_id, self.update, self._reminders, self.schedule,
         )
         options = build_options(
             host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume, instructions, skills
@@ -312,13 +316,25 @@ class Chat:
     def _instructions(self) -> str:
         return "\n\n".join(filter(None, [SYSTEM_PROMPT.strip(), self._memory.brief(self.chat_id)]))
 
-    async def update_memory(self, change: Callable[[], Any]) -> Any:
+    async def update(self, change: Callable[[], Any]) -> Any:
         """Aplica un cambio sobre lo último guardado, aunque lo haya guardado otra instancia, y lo copia ya."""
         vault = self._projects.vault
         await asyncio.to_thread(vault.claim)
         result = change()
         await asyncio.to_thread(vault.sync_data)
         return result
+
+    async def schedule(self, item: Reminder) -> str:
+        """Guarda un recordatorio y pone su despertador, o ninguna de las dos cosas."""
+        rid = await self.update(lambda: self._reminders.add(item))
+        try:
+            await self._reminders.rearm()
+        except httpx.HTTPError as err:
+            logger.exception("No se pudo poner el despertador")
+            await self.update(lambda: self._reminders.remove(rid, self.chat_id))
+            raise ValueError("No pude programarlo por un fallo del servidor. NO quedó guardado.") from err
+        await asyncio.to_thread(self._projects.vault.sync_data)
+        return rid
 
     async def _drop_session(self) -> None:
         session, self._session, self._session_key = self._session, None, None
