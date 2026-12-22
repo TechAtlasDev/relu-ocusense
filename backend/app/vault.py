@@ -26,7 +26,7 @@ class Vault:
         self.bucket, self._data, self._workspace = bucket, data_dir, workspace.expanduser().resolve()
         self._id = uuid.uuid4().hex
         self._seen: dict[str, str] = {}  # proyecto -> versión de la copia que hay en disco
-        self._synced: dict[Path, int] = {}
+        self._synced: dict[Path, str] = {}  # archivo -> contenido que ya está en el bucket
         self._lock = threading.RLock()
         self.on_reload: list[Callable[[], None]] = []
 
@@ -52,8 +52,8 @@ class Vault:
             self._synced = {}
             for name, source in sources.items():
                 target = self._data / name
-                write_private(target, source.read_text("utf-8"))
-                self._synced[target] = target.stat().st_mtime_ns
+                self._synced[target] = source.read_text("utf-8")
+                write_private(target, self._synced[target])
             leader.write_text(self._id)
             for reload in self.on_reload:
                 reload()
@@ -64,14 +64,14 @@ class Vault:
         if not self.bucket or not self._data.is_dir():
             return
         with self._lock:
-            current = {p: p.stat().st_mtime_ns for p in self._data.rglob("*.json") if not p.name.startswith(".")}
+            current = {p: p.read_text("utf-8") for p in self._data.rglob("*.json") if not p.name.startswith(".")}
             if current == self._synced or (self.bucket / "leader").read_text() != self._id:
                 return
-            for path, modified in current.items():
-                if self._synced.get(path) != modified:
+            for path, content in current.items():
+                if self._synced.get(path) != content:
                     target = self.bucket / "data" / path.relative_to(self._data)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(path, target)
+                    target.write_text(content, "utf-8")
             for path in self._synced.keys() - current.keys():
                 (self.bucket / "data" / path.relative_to(self._data)).unlink(missing_ok=True)
             self._synced = current
