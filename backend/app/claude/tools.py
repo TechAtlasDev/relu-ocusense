@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 import cloudinary.uploader
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from app import demos
 from app.claude.screenshot import DEVICES, capture
 from app.config import settings
 from app.projects import inside, is_env_file
@@ -168,6 +169,35 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
             return _text(f"Optimizada: {url.replace('/upload/', '/upload/f_auto,q_auto/', 1)}\nOriginal: {url}")
 
         tools.append(upload_to_cloudinary)
+
+    if site := demos.configured():
+
+        @tool(
+            "publish_demo",
+            "Publica una carpeta del proyecto con index.html (por ejemplo dist) en un enlace público y permanente, "
+            "o actualiza la que ya hay en ese mismo enlace. La primera vez el usuario lo confirma.",
+            {"folder": str},
+        )
+        async def publish_demo(args: dict[str, Any]) -> dict[str, Any]:
+            folder = inside(host.project, args["folder"])
+            if folder is None or not folder.is_dir():
+                return _text("Esa carpeta no existe dentro del proyecto.", error=True)
+            project = host.project.resolve()
+            if not await asyncio.to_thread(site.url, project.name):
+                question = f"Publicar una demo de «{project.name}» que podrá ver cualquiera que tenga el enlace"
+                if not await host.confirm(question):
+                    return _text("El usuario no lo ha autorizado.", error=True)
+            try:
+                return _text(await asyncio.to_thread(site.publish, project, folder))
+            except ValueError as err:
+                return _text(str(err), error=True)
+
+        @tool("remove_demo", "Retira la demo pública de este proyecto. Su enlace deja de funcionar.", {})
+        async def remove_demo(_args: dict[str, Any]) -> dict[str, Any]:
+            removed = await asyncio.to_thread(site.remove, host.project.resolve().name)
+            return _text("Demo retirada." if removed else "Este proyecto no tiene ninguna demo.")
+
+        tools += [publish_demo, remove_demo]
 
     server = create_sdk_mcp_server(name=SERVER, tools=tools)
     return server, [f"mcp__{SERVER}__{t.name}" for t in tools]

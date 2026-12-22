@@ -8,7 +8,16 @@ from collections import defaultdict
 from html import escape
 from pathlib import Path
 
-from telegram import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, Message, Update, User
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+    User,
+)
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
 from telegram.ext import (
     AIORateLimiter,
@@ -22,7 +31,7 @@ from telegram.ext import (
     filters,
 )
 
-from app import envfile
+from app import demos, envfile
 from app.auth import AuthManager, AuthResult
 from app.awake import Awake
 from app.config import settings
@@ -52,6 +61,7 @@ OWNER_COMMANDS = [
     BotCommand("modo", "Qué puede hacer sin preguntar"),
     BotCommand("limpiar", "Empezar una conversación nueva"),
     BotCommand("detener", "Parar lo que está haciendo"),
+    BotCommand("demo", "Ver o retirar la demo del proyecto"),
     BotCommand("env", "Ver o guardar variables de entorno"),
     BotCommand("salir", "Cerrar la sesión"),
 ]
@@ -326,6 +336,11 @@ class CuVoBot:
         elif action == "clear":
             await self._clear(chat)
             await quietly(query.answer("🧹 Conversación nueva"))
+        elif action == "undemo":
+            site = demos.configured()
+            removed = site and await asyncio.to_thread(site.remove, rest)
+            await quietly(query.answer("Demo retirada" if removed else "Ya no estaba publicada."))
+            await quietly(query.edit_message_text("🌐 Demo retirada. Su enlace ya no funciona."))
         elif action == "view":
             text, keyboard = panel.view(rest, prefs, self.projects)
             await quietly(query.answer())
@@ -339,6 +354,18 @@ class CuVoBot:
             await quietly(query.answer("Guardado. Se aplica en el próximo mensaje." if chat.busy else "Guardado ✓"))
             text, keyboard = panel.home(prefs)
             await quietly(query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard))
+
+    async def demo(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        project = self.store.prefs(update.effective_chat.id).project
+        site = demos.configured()
+        url = site and await asyncio.to_thread(site.url, project)
+        if not url:
+            await update.message.reply_html(f"🌐 <b>{escape(project)}</b> no tiene demo. Pídeme «publica una demo».")
+            return
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("Abrir", url=url), InlineKeyboardButton("🗑 Retirar", callback_data=f"undemo:{project}")
+        ]])
+        await update.message.reply_html(f"🌐 <b>Demo de {escape(project)}</b>\n{escape(url)}", reply_markup=keyboard)
 
     # --- Variables de entorno ----------------------------------------------------------
 
@@ -522,6 +549,7 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["limpiar"], bot.clear),
         (["detener", "stop"], bot.stop),
         (["env"], bot.env),
+        (["demo"], bot.demo),
         (["salir", "logout"], bot.logout),
     ):
         app.add_handler(CommandHandler(names, callback, filters=only_new))

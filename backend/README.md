@@ -33,6 +33,7 @@ Necesitas `uv`, `git`, `bubblewrap` y `socat`; `gh` y Chromium son opcionales. C
 | `/modelo`, `/esfuerzo`, `/modo` | Atajos a cada ajuste |
 | `/limpiar`, `/detener` | Conversación nueva; parar el trabajo en curso |
 | `/env` | Ver los nombres de las variables, o guardar con `/env NOMBRE=valor` |
+| `/demo` | Ver o retirar la demo pública del proyecto |
 | `/salir` | Cerrar la sesión en todos los chats |
 
 También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas mientras trabaja se junta en el siguiente turno.
@@ -50,6 +51,12 @@ También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas m
 - Solo tú das órdenes y pulsas los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
 
 Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/claude/defaults.md`](app/claude/defaults.md). Edítalas y reinicia el bot.
+
+## Demos
+
+Pídele «publica una demo» y te dará un enlace `…/demo/<código>/`. Lo sirve el propio bot desde el bucket, así que funciona aunque esté dormido, y se mantiene al actualizarla. La primera vez pide confirmación, porque la ve cualquiera que tenga el enlace.
+
+Solo admite webs estáticas o ya compiladas, de hasta 50 MB. No publica archivos ocultos y se niega si encuentra dentro un valor de tu `.env`.
 
 ## Seguridad
 
@@ -72,6 +79,7 @@ Límites que conviene conocer:
 | `app/auth.py`, `app/state.py` | Acceso y estado persistente (`~/.local/share/cuvo`) |
 | `app/projects.py`, `app/envfile.py` | Carpetas de proyecto y variables de entorno |
 | `app/cloud.py`, `app/awake.py`, `app/vault.py` | Webhook, instancia activa y copia en el bucket |
+| `app/demos.py` | Demos públicas |
 | `app/claude/` | Sesión, límites, herramientas propias y capturas |
 | `app/telegram/` | Comandos, grupos, panel, aprobaciones y estado en vivo |
 

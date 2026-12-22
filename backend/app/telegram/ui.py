@@ -102,6 +102,10 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "☁️ Subir a Cloudinary", file
         case "mcp__cuvo__send_file":
             return "📎 Enviarte", file
+        case "mcp__cuvo__publish_demo":
+            return "🌐 Publicar demo", str(args.get("folder", ""))
+        case "mcp__cuvo__remove_demo":
+            return "🌐 Retirar demo", ""
         case "mcp__cuvo__create_github_repo":
             return "🐙 Crear repositorio", str(args.get("name", ""))
         case "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ToolSearch":
