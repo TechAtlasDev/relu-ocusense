@@ -17,6 +17,7 @@ class ChatPrefs:
     effort: str = "medium"
     mode: str = "acceptEdits"
     sessions: dict[str, str] = field(default_factory=dict)  # proyecto -> conversación de Claude
+    briefed: dict[str, str] = field(default_factory=dict)  # proyecto -> huella de las instrucciones que ya conoce
 
 
 @dataclass
@@ -25,6 +26,7 @@ class State:
     owner_id: int | None = None
     last_seen: float | None = None  # última actividad del dueño con la sesión abierta
     chats: dict[str, ChatPrefs] = field(default_factory=dict)
+    menu: str = ""  # huella del menú de comandos publicado
 
 
 class StateStore:

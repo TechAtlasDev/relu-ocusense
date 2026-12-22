@@ -18,9 +18,6 @@ from app.projects import is_env_file
 
 MAX_FILES = 3000
 MAX_BYTES = 50 * 1024 * 1024
-MIN_SECRET_LENGTH = 8
-# Estas variables están hechas para acabar en el navegador.
-PUBLIC_PREFIXES = ("VITE_", "PUBLIC_", "NEXT_PUBLIC_", "REACT_APP_")
 _ABSOLUTE_LINK = re.compile(rb"""<(?:script|link|img|a|source|video)\b[^>]*?\b(?:src|href)=["']?(/(?!/)[^"'\s>]*)""", re.IGNORECASE)
 _CODE = re.compile(r"[0-9a-f]{24}")
 
@@ -117,13 +114,7 @@ def _check(project: Path, folder: Path, files: list[Path]) -> None:
         raise ValueError("Esa carpeta no tiene index.html.")
     if folder / "package.json" in files:
         raise ValueError("Esa carpeta es el código fuente. Compila la app y publica el resultado, por ejemplo dist.")
-    secrets = {}
-    for env in project.glob(".env*"):
-        if env.is_file() and is_env_file(env.name):
-            for name, line in envfile.parse(env.read_text("utf-8", "replace")).items():
-                value = line.partition("=")[2].strip().strip("'\"")
-                if len(value) >= MIN_SECRET_LENGTH and not name.startswith(PUBLIC_PREFIXES):
-                    secrets[name] = value.encode()
+    secrets = {name: value.encode() for name, value in envfile.secrets(project).items()}
     for file in files:
         content = file.read_bytes()
         shown = file.relative_to(folder)

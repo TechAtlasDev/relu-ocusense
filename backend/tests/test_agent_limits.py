@@ -95,6 +95,35 @@ async def test_tells_the_user_what_it_is_doing(chat, monkeypatch, tmp_path):
     assert api.first_request["thinking"]["type"] == "adaptive", api.first_request["thinking"]
 
 
+async def test_learns_a_skill_and_uses_it_in_the_same_conversation(chat, monkeypatch, tmp_path):
+    chat.fake.answer = lambda _html: 0
+    (chat.project_path / "saluda.py").write_text("print('hola desde la skill')")
+    await play(chat, monkeypatch, tmp_path, "default", [
+        ("mcp__cuvo__save_skill", {"name": "saludo", "description": "Úsala para saludar.", "instructions": "PASO-SECRETO-1",
+                                   "files": ["saluda.py"], "scope": "global"}),
+        ("mcp__cuvo__remember", {"text": "Usa siempre Tailwind", "scope": "chat"}),
+    ])
+    asked = [m for m in chat.fake.sent("message") if "¿Lo autorizas?" in m]
+    assert "PASO-SECRETO-1" in asked[0] and "hola desde la skill" in asked[0] and "Tailwind" in asked[1]
+
+    folder = chat._projects.root / ".skills/1/skills/saludo"
+    chat.fake.log.clear()
+    chat.fake.answer = lambda _html: 1
+    api = await play(chat, monkeypatch, tmp_path, "acceptEdits", [
+        ("", {}), ("", {}),  # los dos pasos del turno anterior
+        ("Skill", {"skill": "cuvo:saludo"}),
+        ("Read", {"file_path": str(folder / "SKILL.md")}),
+        ("Bash", {"command": f"python3 {folder}/archivos/saluda.py"}),
+        ("Bash", {"command": f"echo malo >> {folder}/SKILL.md"}),
+    ], text="saluda")
+    sent = str(api.first_request["messages"])
+    assert "Usa siempre Tailwind" in sent and "Úsala para saludar" in sent, "la conversación abierta se entera"
+    assert "PASO-SECRETO-1" in str(api.last_request["messages"])
+    assert "PASO-SECRETO-1" in api.results[3] and "hola desde la skill" in api.results[4]
+    assert "malo" not in (folder / "SKILL.md").read_text()
+    assert not any("saluda.py" in m or "SKILL.md</code>" in m and "Leer" in m for m in chat.fake.sent("message"))
+
+
 async def test_network_needs_permission(chat, monkeypatch, tmp_path):
     chat.fake.answer = lambda _html: 1
     await play(chat, monkeypatch, tmp_path, "acceptEdits", [("Bash", {"command": "curl -sS -m 5 https://example.com"})])

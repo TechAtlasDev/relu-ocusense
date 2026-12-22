@@ -6,8 +6,10 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.claude.catalog import EFFORTS, MODELS, MODES
 from app.config import settings
+from app.memory import GLOBAL, Memory
 from app.projects import Projects, slugify
 from app.state import ChatPrefs
+from app.telegram.ui import shorten
 
 MAX_PROJECTS = 20
 View = tuple[str, InlineKeyboardMarkup]
@@ -57,6 +59,48 @@ def view(name: str, prefs: ChatPrefs, projects: Projects) -> View:
     else:
         return home(prefs)
     return text, InlineKeyboardMarkup([*rows, [_button("‹ Ajustes", "view:home")]])
+
+
+def memory(store: Memory, chat_id: int) -> View:
+    """Instrucciones permanentes. En un grupo las globales no se muestran: las verían todos."""
+    shared, own = store.notes(GLOBAL), store.notes(chat_id)
+    in_group = chat_id < 0
+    groups = [("💬 Solo en este chat", own)] if in_group else [("🌍 En todos los chats", shared), ("💬 Solo en este chat", own)]
+    size = min(400, 3000 // max(1, sum(len(notes) for _, notes in groups)))
+    lines, buttons = ["🧠 <b>Lo que recuerdo siempre</b>"], []
+    for title, notes in groups:
+        lines.append(f"\n<b>{title}</b>")
+        for note_id, text in notes.items():
+            buttons.append(_button(f"🗑 {len(buttons) + 1}", f"forget:{note_id}"))
+            lines.append(f"{len(buttons)}. {escape(shorten(text, size))}")
+        if not notes:
+            lines.append("<i>Nada todavía.</i>")
+    if in_group and shared:
+        lines.append(f"\n🌍 También sigo {len(shared)} de todos los chats. Míralas en privado.")
+    lines.append(
+        "\nPara añadir, dime «recuerda que…» o escribe:\n<code>/contexto usa siempre Tailwind</code>\n"
+        "<code>/contexto global háblame de tú</code>"
+    )
+    return "\n".join(lines), InlineKeyboardMarkup([buttons[i : i + 5] for i in range(0, len(buttons), 5)])
+
+
+def skills(store: Memory, project: str) -> View:
+    available = store.skills(project)
+    size = min(300, 3000 // max(1, len(available)))
+    lines = [
+        f"🧩 <b>{escape(s.name)}</b> {'🌍' if s.project is None else '📁'}\n{escape(shorten(s.description, size))}" for s in available
+    ]
+    text = "🧩 <b>Lo que he aprendido a hacer</b>\n🌍 en todos los proyectos · 📁 solo en este\n\n" + "\n\n".join(lines)
+    if not available:
+        text = "🧩 <b>Todavía no tengo skills.</b>"
+    text += "\n\nPara crear una, dime «convierte lo que acabamos de hacer en una skill»."
+    rows = [[_button(f"📄 {s.name}"[:40], f"skill:show:{s.name}"), _button("🗑", f"skill:ask:{s.name}")] for s in available]
+    return text, InlineKeyboardMarkup(rows)
+
+
+def delete_skill(name: str) -> View:
+    rows = [[_button("🗑 Sí, borrar", f"skill:delete:{name}"), _button("‹ Volver", "skill:list")]]
+    return f"🧩 ¿Borro la skill <b>{escape(name)}</b>? No se puede deshacer.", InlineKeyboardMarkup(rows)
 
 
 def apply(field: str, value: str, prefs: ChatPrefs, projects: Projects) -> bool:

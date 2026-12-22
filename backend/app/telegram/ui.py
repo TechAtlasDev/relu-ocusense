@@ -108,6 +108,16 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "🌐 Publicar demo", str(args.get("folder", ""))
         case "mcp__cuvo__remove_demo":
             return "🌐 Retirar demo", ""
+        case "mcp__cuvo__remember":
+            return "🧠 Recordar", shorten(args.get("text", ""))
+        case "mcp__cuvo__forget":
+            return "🧠 Olvidar", ""
+        case "mcp__cuvo__save_skill":
+            return "🧩 Guardar skill", str(args.get("name", ""))
+        case "mcp__cuvo__delete_skill":
+            return "🧩 Borrar skill", str(args.get("name", ""))
+        case "Skill":
+            return "🧩 Usar skill", str(args.get("skill", "")).removeprefix("cuvo:")
         case "mcp__cuvo__create_github_repo":
             return "🐙 Crear repositorio", str(args.get("name", ""))
         case "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ToolSearch":

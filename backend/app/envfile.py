@@ -4,10 +4,14 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.projects import Projects
+from app.projects import Projects, is_env_file
 from app.state import write_private
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+
+MIN_SECRET_LENGTH = 8
+# Estas variables están hechas para acabar en el navegador.
+PUBLIC_PREFIXES = ("VITE_", "PUBLIC_", "NEXT_PUBLIC_", "REACT_APP_")
 
 
 @dataclass
@@ -41,6 +45,18 @@ def parse(text: str) -> dict[str, str]:
 
 def names(path: Path) -> list[str]:
     return list(parse(path.read_text("utf-8"))) if path.exists() else []
+
+
+def secrets(project: Path) -> dict[str, str]:
+    """Valores de los .env del proyecto que no deben acabar en ningún otro sitio."""
+    found = {}
+    for env in project.glob(".env*"):
+        if env.is_file() and is_env_file(env.name):
+            for name, line in parse(env.read_text("utf-8", "replace")).items():
+                value = line.partition("=")[2].strip().strip("'\"")
+                if len(value) >= MIN_SECRET_LENGTH and not name.startswith(PUBLIC_PREFIXES):
+                    found[name] = value
+    return found
 
 
 def merge(project: Path, incoming: str, filename: str = ".env") -> EnvChange:

@@ -12,6 +12,7 @@ from claude_agent_sdk.types import CanUseTool
 
 from app.claude import policy, tools
 from app.config import settings
+from app.memory import Skill, write_plugin
 
 logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = (Path(__file__).parent / "defaults.md").read_text("utf-8")
@@ -31,9 +32,13 @@ class Prompt:
 
 
 def build_options(
-    host: tools.ToolHost, can_use_tool: CanUseTool, model: str, effort: str, mode: str, resume: str | None
+    host: tools.ToolHost, can_use_tool: CanUseTool, model: str, effort: str, mode: str, resume: str | None,
+    instructions: str, skills: list[Skill],
 ) -> ClaudeAgentOptions:
     server, tool_names = tools.build(host)
+    # Fuera del proyecto: los comandos aislados pueden leerlas, pero no cambiarlas.
+    plugin = host.project.resolve().parent / ".skills" / str(host.chat_id)
+    write_plugin(plugin, skills)
     env = {"CLAUDE_AGENT_SDK_CLIENT_APP": "cuvo"}
     for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         if secret := getattr(settings, name):
@@ -45,9 +50,11 @@ def build_options(
         thinking={"type": "adaptive", "display": "summarized"},  # sin esto llega vacío y no se ve qué piensa
         permission_mode=mode,
         resume=resume,
-        system_prompt={"type": "preset", "preset": "claude_code", "append": SYSTEM_PROMPT},
+        system_prompt={"type": "preset", "preset": "claude_code", "append": instructions},
         mcp_servers={tools.SERVER: server},
-        allowed_tools=[*tool_names, "WebSearch"],
+        allowed_tools=[*tool_names, "WebSearch", f"Read(/{plugin}/**)"],
+        plugins=[{"type": "local", "path": str(plugin)}],
+        skills=[f"cuvo:{s.name}" for s in skills],
         can_use_tool=can_use_tool,
         hooks={"PreToolUse": [HookMatcher(hooks=[policy.pre_tool_hook(host.project)])]},
         sandbox=policy.sandbox(auto_allow=mode != "default"),

@@ -81,7 +81,7 @@ async def test_first_publication_needs_confirmation(site, project):
     original = tools.create_sdk_mcp_server
     tools.create_sdk_mcp_server = lambda name, tools: captured.update({t.name: t.handler for t in tools})
     try:
-        tools.build(tools.ToolHost(project, None, confirm, None))
+        tools.build(tools.ToolHost(project, None, confirm, None, None, 1, None))
     finally:
         tools.create_sdk_mcp_server = original
     publish = captured["publish_demo"]

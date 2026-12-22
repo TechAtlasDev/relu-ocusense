@@ -116,8 +116,18 @@ class Interactions:
 
     # --- Lo que Claude necesita ----------------------------------------------
 
-    async def confirm(self, action: str) -> bool:
-        return await self._ask(f"🔐 <b>¿Lo autorizas?</b>\n{escape(action)}", ["✅ Sí, adelante", "✖️ No"]) == 0
+    async def confirm(self, action: str, detail: str = "") -> bool:
+        html = f"🔐 <b>¿Lo autorizas?</b>\n{escape(action)}{await self._detail(detail)}"
+        return await self._ask(html, ["✅ Sí, adelante", "✖️ No"]) == 0
+
+    async def _detail(self, raw: str) -> str:
+        """El contenido que se aprueba, siempre entero: si no cabe en el mensaje, va también como archivo."""
+        if not raw:
+            return ""
+        if len(raw) > DETAIL_LIMIT:
+            await self._bot.send_document(self.chat_id, raw.encode(), filename="detalle.txt", caption="Detalle completo")
+            raw = raw[:600] + "\n… (completo en detalle.txt)"
+        return f"\n<pre>{escape(raw)}</pre>"
 
     async def can_use_tool(self, tool: str, args: dict[str, Any], context: ToolPermissionContext):
         if tool == "AskUserQuestion":
@@ -128,14 +138,8 @@ class Interactions:
 
     async def _permission(self, tool: str, args: dict[str, Any], context: ToolPermissionContext):
         action, detail = describe_tool(tool, args)
-        lines = [f"🔐 <b>¿Lo autorizas?</b>\n{action} <code>{escape(detail)}</code>"]
-        raw = _readable(tool, args)
-        if raw:
-            if len(raw) > DETAIL_LIMIT:
-                # Nunca se aprueba algo que no se ve entero.
-                await self._bot.send_document(self.chat_id, raw.encode(), filename="detalle.txt", caption="Detalle completo")
-                raw = raw[:600] + "\n… (completo en detalle.txt)"
-            lines.append(f"<pre>{escape(raw)}</pre>")
+        shown = await self._detail(_readable(tool, args))
+        lines = [f"🔐 <b>¿Lo autorizas?</b>\n{action} <code>{escape(detail)}</code>{shown}"]
         if args.get("dangerouslyDisableSandbox"):
             lines.append("⚠️ <b>Se ejecutará fuera del entorno aislado</b>, con acceso a todo el servidor.")
         if context.decision_reason:

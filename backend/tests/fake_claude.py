@@ -10,6 +10,7 @@ class FakeClaude:
         self.script = script
         self.results: dict[int, str] = {}
         self.first_request: dict | None = None
+        self.last_request: dict | None = None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,7 +42,7 @@ class FakeClaude:
         names = {t.get("name") for t in body.get("tools", [])}
         if "Bash" not in names:  # peticiones auxiliares de la CLI, como el título de la sesión
             return _message({"type": "text", "text": "ok"})
-        self.first_request = self.first_request or body
+        self.first_request, self.last_request = self.first_request or body, body
         done = 0
         for message in body["messages"]:
             if isinstance(message["content"], list):

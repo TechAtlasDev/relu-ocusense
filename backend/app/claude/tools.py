@@ -13,9 +13,10 @@ from urllib.parse import unquote, urlsplit
 import cloudinary.uploader
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from app import demos
+from app import demos, envfile
 from app.claude.screenshot import DEVICES, capture
 from app.config import settings
+from app.memory import GLOBAL, Memory, Skill
 from app.projects import inside, is_env_file
 
 SERVER = "cuvo"
@@ -29,8 +30,11 @@ class ToolHost:
 
     project: Path
     send_file: Callable[[Path, str], Awaitable[None]]
-    confirm: Callable[[str], Awaitable[bool]]
+    confirm: Callable[..., Awaitable[bool]]
     tell: Callable[[str], Awaitable[None]]
+    memory: Memory
+    chat_id: int
+    update: Callable[[Callable[[], Any]], Awaitable[Any]]  # aplica un cambio en la memoria y lo guarda
 
 
 def _text(message: str, error: bool = False) -> dict[str, Any]:
@@ -177,6 +181,7 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
 
         tools.append(upload_to_cloudinary)
 
+    tools += _memory_tools(host)
     if site := demos.configured():
 
         @tool(
@@ -208,3 +213,108 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
 
     server = create_sdk_mcp_server(name=SERVER, tools=tools)
     return server, [f"mcp__{SERVER}__{t.name}" for t in tools]
+
+
+def _memory_tools(host: ToolHost) -> list[Any]:
+    """Nada de esto se guarda sin que el usuario vea el texto exacto y lo confirme: influye en todo lo que venga después."""
+    refused = "El usuario no lo ha autorizado. No insistas."
+
+    def no_secrets(text: str) -> None:
+        for name, value in envfile.secrets(host.project).items():
+            if value in text:
+                raise ValueError(f"Contiene el valor secreto de {name}. Nómbrala, pero sin su valor.")
+
+    @tool(
+        "remember",
+        "Guarda una instrucción permanente del usuario, para este chat o para todos. Él la confirma. "
+        "Con `replaces` sustituye a otra por su código.",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "scope": {"type": "string", "enum": ["chat", "global"]},
+                "replaces": {"type": "string"},
+            },
+            "required": ["text", "scope"],
+        },
+    )
+    async def remember(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            text = host.memory.check_note(args["text"])
+            no_secrets(text)
+            old, scope = args.get("replaces", ""), host.chat_id if args["scope"] == "chat" else GLOBAL
+            if old and old not in host.memory.notes(scope):
+                raise ValueError("No hay ninguna instrucción con ese código en ese ámbito.")
+            where = "en este chat" if args["scope"] == "chat" else "en TODOS tus chats"
+            detail = f"Antes: {host.memory.notes(scope)[old]}\nAhora: {text}" if old else text
+            if not await host.confirm(f"Recordar siempre {where}:", detail):
+                return _text(refused, error=True)
+            note_id = await host.update(lambda: host.memory.add(scope, text, old))
+        except ValueError as err:
+            return _text(str(err), error=True)
+        return _text(f"Guardada con el código {note_id}.")
+
+    @tool("forget", "Borra una instrucción permanente por su código. El usuario lo confirma.", {"id": str})
+    async def forget(args: dict[str, Any]) -> dict[str, Any]:
+        if not (found := host.memory.find(args["id"], host.chat_id)):
+            return _text("No hay ninguna instrucción con ese código.", error=True)
+        if not await host.confirm("Olvidar esta instrucción:", found[1]):
+            return _text(refused, error=True)
+        await host.update(lambda: host.memory.remove(args["id"], host.chat_id))
+        return _text("Olvidada.")
+
+    @tool(
+        "save_skill",
+        "Crea o reemplaza una skill: una forma de hacer una tarea que se repite. El usuario la revisa entera y la confirma. "
+        "Se puede usar desde el siguiente mensaje.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Minúsculas, números y guiones."},
+                "description": {"type": "string", "description": "Qué hace y cuándo usarla. Es lo único que verás hasta abrirla."},
+                "instructions": {"type": "string", "description": "Los pasos, en Markdown."},
+                "files": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "Archivos de texto del proyecto que lleva consigo, como scripts o plantillas.",
+                },
+                "scope": {"type": "string", "enum": ["project", "global"]},
+            },
+            "required": ["name", "description", "instructions", "scope"],
+        },
+    )
+    async def save_skill(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            files = {}
+            for raw in args.get("files") or []:
+                path = _project_file(host, raw)
+                if path.name in files:
+                    raise ValueError(f"Hay dos archivos llamados {path.name}.")
+                files[path.name] = path.read_text("utf-8")
+            project = host.project.resolve().name
+            skill = Skill(args["name"], args["description"], args["instructions"],
+                          None if args["scope"] == "global" else project, files)
+            no_secrets(skill.readable())
+            old = host.memory.skill(skill.name)
+            if old and old.project not in (None, project):
+                raise ValueError(f"Ya hay una skill con ese nombre en el proyecto {old.project}. Elige otro.")
+            where = "todos tus proyectos" if skill.project is None else f"el proyecto {project}"
+            if not await host.confirm(f"{'Reemplazar' if old else 'Crear'} esta skill para {where}:", skill.readable()):
+                return _text(refused, error=True)
+            await host.update(lambda: host.memory.save_skill(skill))
+        except UnicodeDecodeError:
+            return _text("Una skill solo puede llevar archivos de texto.", error=True)
+        except ValueError as err:
+            return _text(str(err), error=True)
+        return _text("Skill guardada. Estará disponible desde el siguiente mensaje.")
+
+    @tool("delete_skill", "Borra una skill. El usuario lo confirma.", {"name": str})
+    async def delete_skill(args: dict[str, Any]) -> dict[str, Any]:
+        name = args["name"].removeprefix(f"{SERVER}:")
+        if name not in {s.name for s in host.memory.skills(host.project.resolve().name)}:
+            return _text("No existe esa skill.", error=True)
+        if not await host.confirm(f"Borrar la skill «{name}». No se puede deshacer."):
+            return _text(refused, error=True)
+        await host.update(lambda: host.memory.remove_skill(name))
+        return _text("Borrada.")
+
+    return [remember, forget, save_skill, delete_skill]

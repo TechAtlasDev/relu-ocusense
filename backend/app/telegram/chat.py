@@ -2,19 +2,23 @@
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock
 from telegram import Bot
 
 from app.awake import Awake
 from app.claude.catalog import EFFORTS, MODELS
-from app.claude.session import ClaudeSession, Prompt, build_options
+from app.claude.session import SYSTEM_PROMPT, ClaudeSession, Prompt, build_options
 from app.claude.tools import ToolHost
 from app.config import settings
+from app.memory import Memory
 from app.projects import Projects
 from app.state import ChatPrefs, StateStore
 from app.telegram.interactions import Interactions
@@ -46,8 +50,9 @@ class Chat:
 
     def __init__(
         self, bot: Bot, chat_id: int, store: StateStore, projects: Projects, locks: defaultdict[str, asyncio.Lock],
-        awake: Awake | None = None,
+        awake: Awake | None = None, memory: Memory | None = None,
     ):
+        self._memory = memory or Memory(store.path.parent)
         self._awake, self._holding = awake or Awake(), False
         self._bot, self.chat_id, self._store, self._projects, self._locks = bot, chat_id, store, projects, locks
         self.interactions = Interactions(
@@ -185,6 +190,11 @@ class Chat:
         state = self.prefs
         project = state.project
         notes, self._notes = self._notes, []
+        instructions = self._instructions()
+        known = hashlib.sha256(instructions.encode()).hexdigest()[:16]
+        if project in state.sessions and state.briefed.get(project) != known:
+            # Claude Code conserva las instrucciones con las que empezó la conversación: los cambios hay que contárselos.
+            notes.insert(0, f"[Tus instrucciones han cambiado. Sustituyen a las anteriores:]\n{instructions}\n[Fin de las instrucciones]")
         prompt = Prompt(
             "\n\n".join([*notes, *(i.text for i in batch if i.text)]) or "Mira lo que te acabo de enviar.",
             [image for i in batch for image in i.images],
@@ -214,6 +224,7 @@ class Chat:
             if result:
                 await asyncio.to_thread(self._projects.vault.claim)
                 self.prefs.sessions[project] = result.session_id
+                self.prefs.briefed[project] = known
                 self._store.save()
                 if result.is_error and not self._stopping:
                     failure = result.result or "; ".join(result.errors or []) or result.subtype
@@ -283,14 +294,31 @@ class Chat:
         """Reutiliza la sesión, o la reabre con su historial si cambió algún ajuste."""
         state = self.prefs
         resume = state.sessions.get(project)
-        key = (project, state.model, state.effort, state.mode)
+        instructions, skills = self._instructions(), self._memory.skills(project)
+        key = (project, state.model, state.effort, state.mode, instructions, repr(skills))
         if self._session and self._session_key == key and resume:
             return self._session
         await self._drop_session()
-        host = ToolHost(self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell)
-        options = build_options(host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume)
+        host = ToolHost(
+            self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell,
+            self._memory, self.chat_id, self.update_memory,
+        )
+        options = build_options(
+            host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume, instructions, skills
+        )
         self._session, self._session_key = ClaudeSession(options), key
         return self._session
+
+    def _instructions(self) -> str:
+        return "\n\n".join(filter(None, [SYSTEM_PROMPT.strip(), self._memory.brief(self.chat_id)]))
+
+    async def update_memory(self, change: Callable[[], Any]) -> Any:
+        """Aplica un cambio sobre lo último guardado, aunque lo haya guardado otra instancia, y lo copia ya."""
+        vault = self._projects.vault
+        await asyncio.to_thread(vault.claim)
+        result = change()
+        await asyncio.to_thread(vault.sync_data)
+        return result
 
     async def _drop_session(self) -> None:
         session, self._session, self._session_key = self._session, None, None

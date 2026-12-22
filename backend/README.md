@@ -33,6 +33,8 @@ Necesitas `uv`, `git`, `bubblewrap` y `socat`; `gh` y Chromium son opcionales. C
 | `/modelo`, `/esfuerzo`, `/modo` | Atajos a cada ajuste |
 | `/limpiar`, `/detener` | Conversación nueva; parar el trabajo en curso |
 | `/env` | Ver los nombres de las variables, o guardar con `/env NOMBRE=valor` |
+| `/contexto` | Ver y borrar lo que recuerda siempre. `/contexto texto` añade para este chat; `/contexto global texto`, para todos |
+| `/skills` | Ver y borrar las tareas que ha aprendido |
 | `/demo` | Ver o retirar la demo pública del proyecto |
 | `/salir` | Cerrar la sesión en todos los chats |
 
@@ -51,6 +53,13 @@ También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas m
 - Solo tú das órdenes y pulsas los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
 
 Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/claude/defaults.md`](app/claude/defaults.md). Edítalas y reinicia el bot.
+
+## Memoria y skills
+
+- **Instrucciones:** «recuerda que…» guarda una para el chat o para todos. Si se contradicen, gana la del chat. En los grupos no se muestran las globales.
+- **Skills:** «convierte lo que acabamos de hacer en una skill» guarda los pasos, con scripts si hacen falta, para un proyecto o para todos. Claude la abre solo cuando viene al caso.
+
+CuVo nunca guarda nada por su cuenta: muestra el texto completo y espera tu botón. Rechaza lo que contenga un valor del `.env` y las skills que ejecuten comandos al abrirse. Se aplican desde el siguiente mensaje, también en las conversaciones abiertas, y viven en `memory.json`, junto al resto de ajustes.
 
 ## Demos
 
@@ -79,6 +88,7 @@ Límites que conviene conocer:
 | `app/auth.py`, `app/state.py` | Acceso y estado persistente (`~/.local/share/cuvo`) |
 | `app/projects.py`, `app/envfile.py` | Carpetas de proyecto y variables de entorno |
 | `app/cloud.py`, `app/awake.py`, `app/vault.py` | Webhook, instancia activa y copia en el bucket |
+| `app/memory.py` | Instrucciones permanentes y skills |
 | `app/demos.py` | Demos públicas |
 | `app/claude/` | Sesión, límites, herramientas propias y capturas |
 | `app/telegram/` | Comandos, grupos, panel, aprobaciones y estado en vivo |

@@ -1,6 +1,7 @@
 """Comandos, archivos y puerta de entrada del bot."""
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -12,6 +13,7 @@ from telegram import (
     BotCommand,
     BotCommandScopeChat,
     BotCommandScopeDefault,
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -35,6 +37,7 @@ from app import demos, envfile
 from app.auth import AuthManager, AuthResult
 from app.awake import Awake
 from app.config import settings
+from app.memory import GLOBAL, Memory
 from app.projects import INBOX, Projects, is_env_file, slugify
 from app.state import StateStore
 from app.telegram import panel
@@ -61,6 +64,8 @@ OWNER_COMMANDS = [
     BotCommand("modo", "Qué puede hacer sin preguntar"),
     BotCommand("limpiar", "Empezar una conversación nueva"),
     BotCommand("detener", "Parar lo que está haciendo"),
+    BotCommand("contexto", "Instrucciones que recuerdo siempre"),
+    BotCommand("skills", "Tareas que he aprendido a hacer"),
     BotCommand("demo", "Ver o retirar la demo del proyecto"),
     BotCommand("env", "Ver o guardar variables de entorno"),
     BotCommand("salir", "Cerrar la sesión"),
@@ -85,7 +90,8 @@ class CuVoBot:
         self.auth = AuthManager(store, settings.SESSION_IDLE_HOURS * 3600)
         self.projects = Projects(settings.WORKSPACE_DIR, vault)
         self.history = GroupHistory(settings.DATA_DIR)
-        self.projects.vault.on_reload += [store.reload, self.history.reload]
+        self.memory = Memory(settings.DATA_DIR)
+        self.projects.vault.on_reload += [store.reload, self.history.reload, self.memory.reload]
         self._awake = awake
         self._chats: dict[int, Chat] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -94,7 +100,9 @@ class CuVoBot:
 
     def chat(self, chat_id: int) -> Chat:
         if chat_id not in self._chats:
-            self._chats[chat_id] = Chat(self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake)
+            self._chats[chat_id] = Chat(
+                self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake, self.memory
+            )
         return self._chats[chat_id]
 
     async def close(self, restarting: bool = False) -> None:
@@ -252,6 +260,7 @@ class CuVoBot:
         if self.store.is_linked(old):
             self.store.migrate(old, new)
             self.history.migrate(old, new)
+            self.memory.migrate(old, new)
 
     # --- Entrar y salir ----------------------------------------------------------------
 
@@ -341,6 +350,14 @@ class CuVoBot:
             removed = site and await asyncio.to_thread(site.remove, rest)
             await quietly(query.answer("Demo retirada" if removed else "Ya no estaba publicada."))
             await quietly(query.edit_message_text("🌐 Demo retirada. Su enlace ya no funciona."))
+        elif action == "forget":
+            text = await chat.update_memory(lambda: self.memory.remove(rest, chat.chat_id))
+            await quietly(query.answer("Olvidada" if text else "Ya no estaba."))
+            await self._edit(query, panel.memory(self.memory, chat.chat_id))
+            if text:  # por si fue sin querer
+                await self.app.bot.send_message(chat.chat_id, f"🧠 Olvidé: <code>{escape(text)}</code>", parse_mode=ParseMode.HTML)
+        elif action == "skill":
+            await self._on_skill_button(query, chat, rest)
         elif action == "view":
             text, keyboard = panel.view(rest, prefs, self.projects)
             await quietly(query.answer())
@@ -354,6 +371,63 @@ class CuVoBot:
             await quietly(query.answer("Guardado. Se aplica en el próximo mensaje." if chat.busy else "Guardado ✓"))
             text, keyboard = panel.home(prefs)
             await quietly(query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard))
+
+    @staticmethod
+    async def _edit(query: CallbackQuery, view: panel.View) -> None:
+        await quietly(query.edit_message_text(view[0], parse_mode=ParseMode.HTML, reply_markup=view[1]))
+
+    # --- Memoria y skills --------------------------------------------------------------
+
+    async def context(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, chat = update.message, self.chat(update.effective_chat.id)
+        body = re.sub(r"^/\w+(@\w+)?\s*", "", message.text or "").strip()
+        scope: int | str = chat.chat_id
+        if match := re.match(r"global\b[\s:]*", body, re.IGNORECASE):
+            scope, body = GLOBAL, body[match.end():]
+            if not body:
+                await message.reply_html("Dime qué recordar: <code>/contexto global háblame de tú</code>")
+                return
+        if body:
+            try:
+                await chat.update_memory(lambda: self.memory.add(scope, body))
+            except ValueError as err:
+                await message.reply_text(f"⚠️ {err}")
+                return
+        text, keyboard = panel.memory(self.memory, chat.chat_id)
+        saved = f"✅ <b>Lo recordaré {'en todos los chats' if scope == GLOBAL else 'en este chat'}.</b>\n\n" if body else ""
+        await message.reply_html(saved + text, reply_markup=keyboard)
+
+    async def skills(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        text, keyboard = panel.skills(self.memory, self.store.prefs(update.effective_chat.id).project)
+        await update.message.reply_html(text, reply_markup=keyboard)
+
+    async def _on_skill_button(self, query: CallbackQuery, chat: Chat, rest: str) -> None:
+        action, _, name = rest.partition(":")
+        project = chat.prefs.project
+        skill = next((s for s in self.memory.skills(project) if s.name == name), None)
+        if skill is None:
+            await quietly(query.answer("" if action == "list" else "Esa skill ya no existe."))
+        elif action == "show":
+            await quietly(query.answer())
+            await self.app.bot.send_document(chat.chat_id, skill.readable().encode(), filename=f"{name}.md")
+            return
+        elif action == "ask":
+            await quietly(query.answer())
+            await self._edit(query, panel.delete_skill(name))
+            return
+        elif action == "delete":
+            await chat.update_memory(lambda: self.memory.remove_skill(name))
+            await quietly(query.answer("Skill borrada"))
+        await self._edit(query, panel.skills(self.memory, project))
+
+    async def update_menus(self) -> None:
+        """Los chats ya abiertos conservan el menú antiguo: se actualiza una vez cuando cambian los comandos."""
+        menu = hashlib.sha256(repr([(c.command, c.description) for c in OWNER_COMMANDS]).encode()).hexdigest()[:16]
+        if menu != self.store.data.menu:
+            for chat_id in self.store.data.chats:
+                await quietly(self.app.bot.set_my_commands(OWNER_COMMANDS, scope=BotCommandScopeChat(int(chat_id))))
+            self.store.data.menu = menu
+            self.store.save()
 
     async def demo(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         project = self.store.prefs(update.effective_chat.id).project
@@ -519,6 +593,7 @@ async def check_webhook(app: Application) -> None:
 
 async def set_public_commands(app: Application) -> None:
     await app.bot.set_my_commands(PUBLIC_COMMANDS, scope=BotCommandScopeDefault())
+    await app.bot_data["cuvo"].update_menus()
 
 
 def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | None = None) -> Application:
@@ -550,6 +625,8 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["detener", "stop"], bot.stop),
         (["env"], bot.env),
         (["demo"], bot.demo),
+        (["contexto"], bot.context),
+        (["skills"], bot.skills),
         (["salir", "logout"], bot.logout),
     ):
         app.add_handler(CommandHandler(names, callback, filters=only_new))
