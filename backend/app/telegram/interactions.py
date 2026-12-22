@@ -78,6 +78,9 @@ class Interactions:
             )
         )
 
+    def waiting_messages(self) -> set[int]:
+        return {pending.message_id for pending in self._pending.values()}
+
     async def on_button(self, query: CallbackQuery) -> None:
         _, token, value = (query.data or "").split(":", 2)
         pending = self._pending.get(token)

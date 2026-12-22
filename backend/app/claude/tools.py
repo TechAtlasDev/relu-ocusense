@@ -39,6 +39,8 @@ class ToolHost:
     update: Callable[[Callable[[], Any]], Awaitable[Any]]  # aplica un cambio en los ajustes y lo guarda
     reminders: Reminders
     schedule: Callable[[Reminder], Awaitable[str]]
+    sent: Callable[[], dict[int, Any]]  # los mensajes propios que se pueden borrar
+    delete_sent: Callable[[list[int]], Awaitable[int]]
 
 
 def _text(message: str, error: bool = False) -> dict[str, Any]:
@@ -139,6 +141,7 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
         tools.append(upload_to_cloudinary)
 
     tools += _memory_tools(host)
+    tools += _message_tools(host)
     if host.reminders.arm:
         tools += _reminder_tools(host)
     if site := demos.configured():
@@ -277,6 +280,38 @@ def _memory_tools(host: ToolHost) -> list[Any]:
         return _text("Borrada.")
 
     return [remember, forget, save_skill, delete_skill]
+
+
+def _message_tools(host: ToolHost) -> list[Any]:
+    @tool("list_my_messages", "Tus mensajes de este chat que aún se pueden borrar (48 horas), del más antiguo al más reciente, "
+          "con su número, hora y comienzo. No incluye el estado del trabajo en curso.", {})
+    async def list_my_messages(_args: dict[str, Any]) -> dict[str, Any]:
+        lines = [f"- [{mid}] {datetime.fromtimestamp(m.at, zone()):%d/%m %H:%M} {m.text}" for mid, m in host.sent().items()]
+        return _text("\n".join([f"Ahora: {now_text()}", *(lines or ["No hay ninguno."])]))
+
+    @tool(
+        "delete_my_messages",
+        "Borra mensajes TUYOS de este chat, solo cuando el usuario lo pide. No se puede deshacer. Da los números en `ids`, "
+        "o `all` si pide borrarlos todos.",
+        {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "integer"}},
+                "all": {"type": "boolean"},
+            },
+        },
+    )
+    async def delete_my_messages(args: dict[str, Any]) -> dict[str, Any]:
+        ids = args.get("ids") or []
+        if bool(ids) == bool(args.get("all")):
+            return _text("Indica `ids` o `all`, una de las dos cosas.", error=True)
+        wanted = ids or list(host.sent())
+        deleted = await host.delete_sent(wanted)
+        missing = len(set(wanted)) - deleted
+        note = f" {missing} no: no son tuyos, ya no existen o tienen más de 48 horas." if missing else ""
+        return _text(f"Borrados: {deleted}.{note}", error=not deleted)
+
+    return [list_my_messages, delete_my_messages]
 
 
 def _reminder_tools(host: ToolHost) -> list[Any]:

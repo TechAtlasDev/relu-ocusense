@@ -33,6 +33,7 @@ Necesitas `uv`, `git`, `bubblewrap` y `socat`; Chromium es opcional. Crea un bot
 | `/modelo`, `/esfuerzo`, `/modo` | Atajos a cada ajuste |
 | `/limpiar`, `/detener` | Conversación nueva; parar el trabajo en curso |
 | `/env` | Ver los nombres de las variables, o guardar con `/env NOMBRE=valor` |
+| `/borrar` | Borrar mensajes de CuVo: respondiendo a uno, `/borrar 5` o con botones |
 | `/recordatorios` | Ver y borrar los avisos programados de este chat |
 | `/contexto` | Ver y borrar lo que recuerda siempre. `/contexto texto` añade para este chat; `/contexto global texto`, para todos |
 | `/skills` | Ver y borrar las tareas que ha aprendido |
@@ -61,6 +62,10 @@ Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/cla
 «Recuérdame en 20 minutos…», «cada día a las 9 dime…», «de lunes a viernes cada 2 horas, de 9 a 18…» o «el día 5 de cada mes…». Llegan al chat donde los pides, aunque el bot esté apagado, y puedes posponerlos o dejar de repetirlos con un botón. Solo envían texto: no ponen a trabajar a Claude ni gastan de tu plan.
 
 En la nube los dispara la cola `cuvo` de Cloud Tasks, que crea `deploy/setup-cloud.sh`. La hora es la de `TIMEZONE` (`America/Lima`). Tras un rato sin uso pueden llegar unos segundos tarde.
+
+## Borrar mensajes
+
+«Borra tu último mensaje», «borra lo de la captura» o `/borrar`. CuVo solo borra los suyos, y Telegram solo se lo permite durante 48 horas. Nunca quita el estado del trabajo en curso ni una pregunta que espera tu respuesta.
 
 ## Memoria y skills
 
@@ -102,6 +107,7 @@ Límites que conviene conocer:
 | `app/projects.py`, `app/envfile.py` | Carpetas de proyecto y variables de entorno |
 | `app/cloud.py`, `app/awake.py`, `app/vault.py` | Webhook, instancia activa y copia en el bucket |
 | `app/memory.py` | Instrucciones permanentes y skills |
+| `app/telegram/sent.py` | Qué mensajes ha enviado, para poder borrarlos |
 | `app/reminders.py` | Recordatorios y su despertador |
 | `app/demos.py` | Demos públicas |
 | `app/claude/` | Sesión, límites, herramientas propias y capturas |

@@ -114,7 +114,7 @@ async def test_far_away_dates_are_armed_in_stages(tmp_path):
 async def test_claude_tool_schedules_or_says_it_failed(chat, monkeypatch):
     found = {}
     monkeypatch.setattr(tools, "create_sdk_mcp_server", lambda name, tools: found.update({t.name: t.handler for t in tools}))
-    host = tools.ToolHost(chat.project_path, None, None, None, chat._memory, 1, chat.update, chat._reminders, chat.schedule)
+    host = tools.ToolHost(chat.project_path, None, None, None, chat._memory, 1, chat.update, chat._reminders, chat.schedule, chat.deletable, chat.delete_sent)
     tools.build(host)
     assert "set_reminder" not in found, "sin despertador no se ofrece"
 

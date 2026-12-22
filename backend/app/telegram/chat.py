@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock
 from telegram import Bot
+from telegram.error import BadRequest
 
 from app.awake import Awake
 from app.claude.catalog import EFFORTS, MODELS
@@ -24,6 +25,7 @@ from app.projects import Projects
 from app.reminders import Reminder, Reminders
 from app.state import ChatPrefs, StateStore
 from app.telegram.interactions import Interactions
+from app.telegram.sent import Sent, SentLog
 from app.telegram.ui import LiveStatus, quietly, send_markdown
 
 logger = logging.getLogger(__name__)
@@ -53,8 +55,9 @@ class Chat:
     def __init__(
         self, bot: Bot, chat_id: int, store: StateStore, projects: Projects, locks: defaultdict[str, asyncio.Lock],
         awake: Awake | None = None, memory: Memory | None = None,
-        reminders: Reminders | None = None,
+        reminders: Reminders | None = None, sent: SentLog | None = None,
     ):
+        self._sent = sent or SentLog(store.path.parent)
         self._memory = memory or Memory(store.path.parent)
         self._reminders = reminders or Reminders(store.path.parent)
         self._awake, self._holding = awake or Awake(), False
@@ -306,6 +309,7 @@ class Chat:
         host = ToolHost(
             self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell,
             self._memory, self.chat_id, self.update, self._reminders, self.schedule,
+            self.deletable, self.delete_sent,
         )
         options = build_options(
             host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume, instructions, skills
@@ -335,6 +339,24 @@ class Chat:
             raise ValueError("No pude programarlo por un fallo del servidor. NO quedó guardado.") from err
         await asyncio.to_thread(self._projects.vault.sync_data)
         return rid
+
+    def deletable(self) -> dict[int, Sent]:
+        """Mis mensajes que se pueden borrar: ni el estado del trabajo en curso ni una pregunta sin responder."""
+        in_use = self.interactions.waiting_messages() | ({self._status.message_id} if self._status else set())
+        return {mid: message for mid, message in self._sent.of(self.chat_id).items() if mid not in in_use}
+
+    async def delete_sent(self, message_ids: list[int]) -> int:
+        """Borra de Telegram los indicados, si son míos, y devuelve cuántos."""
+        known = self.deletable()
+        mine, deleted = [mid for mid in dict.fromkeys(message_ids) if mid in known], 0
+        for start in range(0, len(mine), 100):  # el máximo de Telegram por llamada
+            batch = mine[start : start + 100]
+            try:
+                await self._bot.delete_messages(self.chat_id, batch)
+                deleted += len(batch)
+            except BadRequest:  # uno que no se deja no debe salvar al resto
+                deleted += sum([bool(await quietly(self._bot.delete_message(self.chat_id, mid))) for mid in batch])
+        return deleted
 
     async def _drop_session(self) -> None:
         session, self._session, self._session_key = self._session, None, None

@@ -23,7 +23,6 @@ from telegram import (
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import (
-    AIORateLimiter,
     Application,
     ApplicationHandlerStop,
     CallbackQueryHandler,
@@ -45,7 +44,8 @@ from app.state import StateStore
 from app.telegram import panel
 from app.telegram.chat import Chat, Incoming
 from app.telegram.group_history import GroupHistory
-from app.telegram.ui import quietly
+from app.telegram.sent import RecordingLimiter, SentLog
+from app.telegram.ui import quietly, shorten
 from app.vault import Vault
 
 logger = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ OWNER_COMMANDS = [
     BotCommand("modo", "Qué puede hacer sin preguntar"),
     BotCommand("limpiar", "Empezar una conversación nueva"),
     BotCommand("detener", "Parar lo que está haciendo"),
+    BotCommand("borrar", "Borrar mis mensajes de este chat"),
     BotCommand("recordatorios", "Avisos programados"),
     BotCommand("contexto", "Instrucciones que recuerdo siempre"),
     BotCommand("skills", "Tareas que he aprendido a hacer"),
@@ -90,15 +91,17 @@ AUTH_REPLIES = {
 
 
 class CuVoBot:
-    def __init__(self, app: Application, store: StateStore, vault: Vault | None = None, awake: Awake | None = None):
-        self.app, self.store = app, store
+    def __init__(
+        self, app: Application, store: StateStore, sent: SentLog, vault: Vault | None = None, awake: Awake | None = None
+    ):
+        self.app, self.store, self.sent = app, store, sent
         self.auth = AuthManager(store, settings.SESSION_IDLE_HOURS * 3600)
         self.projects = Projects(settings.WORKSPACE_DIR, vault)
         self.history = GroupHistory(settings.DATA_DIR)
         self.memory = Memory(settings.DATA_DIR)
         self.projects.vault.on_reload += [store.reload, self.history.reload, self.memory.reload]
         self.reminders = Reminders(settings.DATA_DIR)
-        self.projects.vault.on_reload.append(self.reminders.reload)
+        self.projects.vault.on_reload += [self.reminders.reload, sent.reload]
         self._awake = awake
         self._chats: dict[int, Chat] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -108,7 +111,8 @@ class CuVoBot:
     def chat(self, chat_id: int) -> Chat:
         if chat_id not in self._chats:
             self._chats[chat_id] = Chat(
-                self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake, self.memory, self.reminders
+                self.app.bot, chat_id, self.store, self.projects, self._locks, self._awake, self.memory, self.reminders,
+                self.sent,
             )
         return self._chats[chat_id]
 
@@ -426,6 +430,8 @@ class CuVoBot:
                 await self.app.bot.send_message(chat.chat_id, f"🧠 Olvidé: <code>{escape(text)}</code>", parse_mode=ParseMode.HTML)
         elif action == "account":
             await self._on_account_button(query, rest)
+        elif action == "wipe":
+            await self._on_wipe_button(query, chat, rest)
         elif action == "reminder":
             await self._on_reminder_button(query, chat, rest)
         elif action == "skill":
@@ -490,6 +496,49 @@ class CuVoBot:
             removed = await chat.update(lambda: self.reminders.remove(value, chat.chat_id))
             await quietly(query.answer("Borrado" if removed else "Ya no estaba."))
             await self._edit(query, panel.reminders(self.reminders, chat.chat_id))
+
+    # --- Borrar mis mensajes -----------------------------------------------------------
+
+    def _own_reply(self, message: Message) -> Message | None:
+        """El mensaje mío al que responde. Lo apunta: así se puede borrar aunque sea de antes de llevar la cuenta."""
+        reply = message.reply_to_message
+        if not (reply and reply.from_user and reply.from_user.id == self.app.bot.id):
+            return None
+        if reply.message_id not in self.sent.of(message.chat.id):
+            self.sent.add(message.chat.id, reply.message_id, reply.text or reply.caption or "", reply.date.timestamp())
+        return reply
+
+    async def wipe(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message, chat = update.message, self.chat(update.effective_chat.id)
+        amount = context.args[0] if context.args else ""
+        if own := self._own_reply(message):
+            targets = [own.message_id]
+        elif message.reply_to_message and message.reply_to_message.from_user:
+            await message.reply_text("Ese mensaje no es mío: solo puedo borrar los que envío yo.")
+            return
+        elif amount.isdecimal() and int(amount):
+            targets = list(chat.deletable())[-int(amount):]
+        else:
+            rows = [
+                [InlineKeyboardButton("El último", callback_data="wipe:1"), InlineKeyboardButton("Los 10 últimos", callback_data="wipe:10")],
+                [InlineKeyboardButton("🧹 Todos los de las últimas 48 h", callback_data="wipe:all")],
+                [InlineKeyboardButton("Cancelar", callback_data="wipe:none")],
+            ]
+            await message.reply_html(
+                "🧹 <b>¿Qué mensajes míos borro?</b>\nNo se puede deshacer. Los tuyos no los toco.\n\n"
+                "También puedes responder a uno con /borrar.", reply_markup=InlineKeyboardMarkup(rows),
+            )
+            return
+        if not await chat.delete_sent(targets):
+            await message.reply_text("No pude borrar nada: Telegram solo me deja con mis mensajes de las últimas 48 horas.")
+
+    async def _on_wipe_button(self, query: CallbackQuery, chat: Chat, amount: str) -> None:
+        menu = query.message.message_id
+        mine = [mid for mid in chat.deletable() if mid != menu]
+        targets = mine if amount == "all" else mine[-int(amount):] if amount.isdecimal() and int(amount) else []
+        deleted = await chat.delete_sent(targets) if targets else 0
+        await quietly(query.answer("Cancelado" if amount == "none" else f"🧹 Borrados: {deleted}"))
+        await quietly(self.app.bot.delete_message(chat.chat_id, menu))
 
     # --- Memoria y skills --------------------------------------------------------------
 
@@ -630,6 +679,8 @@ class CuVoBot:
             reply = message.reply_to_message
             if reply and reply.from_user and reply.from_user.id != self.app.bot.id:
                 parts.append(await self._quoted(chat, reply, incoming))
+            elif self._own_reply(message):
+                parts.append(f"[Responde a tu mensaje {reply.message_id}: {shorten(reply.text or reply.caption or 'sin texto', 300)}]")
         except _TooBigError:
             await message.reply_text("📦 Es demasiado grande: Telegram me deja descargar hasta 20 MB.")
             return
@@ -715,14 +766,15 @@ async def set_public_commands(app: Application) -> None:
 
 
 def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | None = None) -> Application:
+    sent = SentLog(settings.DATA_DIR)
     app = (
         Application.builder()
         .token(settings.TELEGRAM_BOT_TOKEN.get_secret_value())
-        .rate_limiter(AIORateLimiter(max_retries=3))
+        .rate_limiter(RecordingLimiter(sent, max_retries=3))
         .post_init(check_webhook)
         .build()
     )
-    bot = CuVoBot(app, store, vault, awake)
+    bot = CuVoBot(app, store, sent, vault, awake)
     app.bot_data["cuvo"] = bot
 
     async def shutdown(_app: Application) -> None:
@@ -745,6 +797,7 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["demo"], bot.demo),
         (["contexto"], bot.context),
         (["recordatorios"], bot.list_reminders),
+        (["borrar"], bot.wipe),
         (["skills"], bot.skills),
         (["cuentas"], bot.accounts),
         (["salir", "logout"], bot.logout),

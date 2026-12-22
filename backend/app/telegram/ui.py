@@ -116,6 +116,10 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "🧩 Guardar skill", str(args.get("name", ""))
         case "mcp__cuvo__delete_skill":
             return "🧩 Borrar skill", str(args.get("name", ""))
+        case "mcp__cuvo__list_my_messages":
+            return "🧹 Buscar mis mensajes", ""
+        case "mcp__cuvo__delete_my_messages":
+            return "🧹 Borrar mis mensajes", ""
         case "mcp__cuvo__set_reminder":
             return "⏰ Programar", shorten(args.get("text", ""))
         case "mcp__cuvo__list_reminders":
@@ -152,6 +156,10 @@ class LiveStatus:
         self._unsaid: list[str] = []
         self._said_at = self._acknowledged_at = float("-inf")
         self._lock = asyncio.Lock()  # un solo cambio a la vez: el mensaje de estado cambia de sitio
+
+    @property
+    def message_id(self) -> int | None:
+        return self._message_id
 
     async def start(self) -> None:
         await self._post()
