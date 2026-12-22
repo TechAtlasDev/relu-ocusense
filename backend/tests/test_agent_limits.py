@@ -124,6 +124,19 @@ async def test_learns_a_skill_and_uses_it_in_the_same_conversation(chat, monkeyp
     assert not any("saluda.py" in m or "SKILL.md</code>" in m and "Leer" in m for m in chat.fake.sent("message"))
 
 
+async def test_subagents_work_in_parallel_and_finish_before_the_turn(chat, monkeypatch, tmp_path):
+    def task(name):
+        return "Agent", {"description": f"Parte {name}", "prompt": f"SUBTAREA-{name}", "subagent_type": "general-purpose"}
+
+    api = await play(chat, monkeypatch, tmp_path, "acceptEdits", [("varios", [task("A"), task("B")])])
+    assert "INFORME-A" in api.results[0] and "INFORME-B" in api.results[1], "Claude recibe los informes en el mismo turno"
+    assert (chat.project_path / "A.txt").exists() and (chat.project_path / "B.txt").exists()
+    starts = {name: min(t for n, t in api.subagents if n == name) for name in "AB"}
+    assert abs(starts["A"] - starts["B"]) < 0.9
+    final = chat.fake.sent("edit")[-1]
+    assert "Delegar" in final and "↳" in final
+
+
 async def test_network_needs_permission(chat, monkeypatch, tmp_path):
     chat.fake.answer = lambda _html: 1
     await play(chat, monkeypatch, tmp_path, "acceptEdits", [("Bash", {"command": "curl -sS -m 5 https://example.com"})])

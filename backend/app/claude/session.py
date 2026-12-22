@@ -39,7 +39,11 @@ def build_options(
     # Fuera del proyecto: los comandos aislados pueden leerlas, pero no cambiarlas.
     plugin = host.project.resolve().parent / ".skills" / str(host.chat_id)
     write_plugin(plugin, skills)
-    env = {"CLAUDE_AGENT_SDK_CLIENT_APP": "cuvo"}
+    env = {
+        "CLAUDE_AGENT_SDK_CLIENT_APP": "cuvo",
+        # El turno acaba cuando Claude responde: lo que siguiera en segundo plano se perdería al apagarse el servidor.
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    }
     for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         if secret := getattr(settings, name):
             env[name] = secret.get_secret_value()

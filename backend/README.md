@@ -61,6 +61,10 @@ Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/cla
 
 CuVo nunca guarda nada por su cuenta: muestra el texto completo y espera tu botón. Rechaza lo que contenga un valor del `.env` y las skills que ejecuten comandos al abrirse. Se aplican desde el siguiente mensaje, también en las conversaciones abiertas, y viven en `memory.json`, junto al resto de ajustes.
 
+## Subagentes
+
+En trabajos grandes, Claude reparte las partes independientes entre subagentes que trabajan a la vez. En el chat se ven como «🤝 Delegar», con sus pasos marcados con ↳. El turno espera a que acaben todos. Tienen los mismos límites y permisos, y gastan de tu mismo plan.
+
 ## Demos
 
 Pídele «publica una demo» y te dará un enlace `…/demo/<código>/`. Lo sirve el propio bot desde el bucket, así que funciona aunque esté dormido, y se mantiene al actualizarla. La primera vez pide confirmación, porque la ve cualquiera que tenga el enlace.
