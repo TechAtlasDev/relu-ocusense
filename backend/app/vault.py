@@ -8,7 +8,10 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+
+from app.state import write_private
 
 logger = logging.getLogger(__name__)
 
@@ -25,26 +28,39 @@ class Vault:
         self._seen: dict[str, str] = {}  # proyecto -> versión de la copia que hay en disco
         self._synced: dict[Path, int] = {}
         self._lock = threading.RLock()
+        self.on_reload: list[Callable[[], None]] = []
 
     # --- Ajustes e historial de grupos -------------------------------------------------
 
-    def load(self) -> None:
-        """Al arrancar: trae los ajustes y pasa a ser la única instancia que los escribe."""
+    def claim(self) -> bool:
+        """Antes de leer o cambiar ajustes: los recarga si la última en escribirlos fue otra instancia.
+
+        Cloud Run puede tener dos a la vez durante unos minutos, por ejemplo al desplegar. Devuelve si recargó.
+        """
         if not self.bucket:
-            return
-        (self.bucket / "projects").mkdir(parents=True, exist_ok=True)
-        saved = self.bucket / "data"
-        for source in saved.rglob("*") if saved.is_dir() else []:
-            if source.is_file():
-                target = self._data / source.relative_to(saved)
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                shutil.copyfile(source, target)
-                target.chmod(0o600)
+            return False
+        leader = self.bucket / "leader"
+        with self._lock:
+            if leader.exists() and leader.read_text() == self._id:
+                return False
+            (self.bucket / "projects").mkdir(parents=True, exist_ok=True)
+            saved = self.bucket / "data"
+            sources = {p.relative_to(saved): p for p in saved.rglob("*.json")} if saved.is_dir() else {}
+            for path in self._data.rglob("*.json") if self._data.is_dir() else []:
+                if path.relative_to(self._data) not in sources:
+                    path.unlink()
+            self._synced = {}
+            for name, source in sources.items():
+                target = self._data / name
+                write_private(target, source.read_text("utf-8"))
                 self._synced[target] = target.stat().st_mtime_ns
-        (self.bucket / "leader").write_text(self._id)
+            leader.write_text(self._id)
+            for reload in self.on_reload:
+                reload()
+            return True
 
     def sync_data(self) -> None:
-        """Sube los ajustes que hayan cambiado. Una instancia ya relevada por otra no pisa los nuevos."""
+        """Sube los ajustes que hayan cambiado desde claim(). Si otra instancia escribió después, no la pisa."""
         if not self.bucket or not self._data.is_dir():
             return
         with self._lock:

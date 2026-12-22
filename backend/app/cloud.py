@@ -74,6 +74,7 @@ def build_server(app, vault, awake, url: str, github_token: str = ""):
         async with one_at_a_time:
             if update.update_id not in seen:  # Telegram reenvía lo que tarda en contestarse
                 seen.append(update.update_id)
+                await asyncio.to_thread(vault.claim)
                 await app.process_update(update)
                 await asyncio.to_thread(vault.sync_data)
         return Response()
@@ -119,7 +120,7 @@ def serve(settings) -> None:
     from app.vault import Vault
 
     vault = Vault(settings.BACKUP_DIR, settings.DATA_DIR, settings.WORKSPACE_DIR)
-    vault.load()
+    vault.claim()
     store = StateStore(settings.DATA_DIR)
     adopt_key(store, settings.ACCESS_KEY_HASH)
     if not store.data.key_hash:

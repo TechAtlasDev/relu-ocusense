@@ -58,6 +58,7 @@ OWNER_COMMANDS = [
 
 # Nombres que atiende cada función; los que no salen en el menú son alias.
 KNOWN_COMMANDS = {c.command for c in OWNER_COMMANDS} | {"start", "effort", "stop", "logout"}
+LOOKS_LIKE_KEY = re.compile(r"cuvo_[\w-]{43}")
 GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
 PRESENT = (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR)
 
@@ -74,6 +75,7 @@ class CuVoBot:
         self.auth = AuthManager(store, settings.SESSION_IDLE_HOURS * 3600)
         self.projects = Projects(settings.WORKSPACE_DIR, vault)
         self.history = GroupHistory(settings.DATA_DIR)
+        self.projects.vault.on_reload += [store.reload, self.history.reload]
         self._awake = awake
         self._chats: dict[int, Chat] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -120,7 +122,9 @@ class CuVoBot:
         if self.auth.is_authenticated(user.id):
             self.auth.touch(user.id)
             return
-        if message and user.id in self._awaiting_key and text and not command.startswith("/"):
+        # Una clave suelta también vale: el «/auth» anterior pudo atenderlo otra instancia.
+        is_key = user.id in self._awaiting_key or LOOKS_LIKE_KEY.fullmatch(text.strip())
+        if message and is_key and text and not command.startswith("/"):
             await self._login(update, text.strip())
             raise ApplicationHandlerStop
         if update.callback_query:

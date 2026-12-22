@@ -41,6 +41,9 @@ class StateStore:
         state.chats = {chat_id: _pick(ChatPrefs, prefs) for chat_id, prefs in state.chats.items()}
         return state
 
+    def reload(self) -> None:
+        self.data = self._load()
+
     def is_linked(self, chat_id: int) -> bool:
         return str(chat_id) in self.data.chats
 

@@ -134,7 +134,7 @@ async def test_lost_history_starts_over(chat, monkeypatch, tmp_path):
 
 async def test_conversation_continues_on_a_new_machine(chat, monkeypatch, tmp_path):
     vault = Vault(tmp_path / "bucket", tmp_path / "data", chat._projects.root)
-    vault.load()
+    vault.claim()
     chat._projects.vault = vault
     await play(chat, monkeypatch, tmp_path, "acceptEdits", [("Bash", {"command": "echo hola > web.txt"})], "la clave es AZUL")
     shutil.rmtree(chat._projects.root)

@@ -17,7 +17,7 @@ done
 if grep -qx cuvo-cloudinary-url <<<"$saved"; then secrets+=",CLOUDINARY_URL=cuvo-cloudinary-url:latest"; fi
 if grep -qx cuvo-github-token <<<"$saved"; then secrets+=",GH_TOKEN=cuvo-github-token:latest"; fi
 
-[ -n "${2:-}" ] || gcloud builds submit --project="$project" --config=backend/deploy/cloudbuild.yaml --substitutions="_IMAGE=$image" .
+[ -n "${2:-}" ] || gcloud builds submit --project="$project" --config=backend/deploy/cloudbuild.yaml --substitutions="_IMAGE=$image,_CACHE=${image%:*}:latest" .
 
 url=$(gcloud run services describe "$service" --project="$project" --region="$region" --format='value(status.url)')
 # TELEGRAM_BOT_TOKEN ya está en el servicio y se conserva.

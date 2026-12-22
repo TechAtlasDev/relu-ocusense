@@ -21,6 +21,7 @@ from app.config import settings
 from app.projects import Projects
 from app.state import StateStore
 from app.telegram.chat import Chat, Incoming
+from app.telegram.group_history import GroupHistory
 from app.vault import Vault
 from tests.test_bot import OWNER, bot, names  # noqa: F401
 
@@ -29,7 +30,7 @@ def machine(tmp_path, name, monkeypatch):
     """Una instancia nueva, con el disco vacío y el mismo bucket."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / name / "claude"))
     vault = Vault(tmp_path / "bucket", tmp_path / name / "data", tmp_path / "ws")
-    vault.load()
+    vault.claim()
     return vault, Projects(tmp_path / "ws", vault)
 
 
@@ -63,18 +64,31 @@ def test_a_new_instance_recovers_everything(tmp_path, monkeypatch):
     assert (vault._conversations("tienda") / "s1.jsonl").read_text() == "charla"
 
 
-def test_an_old_instance_never_overwrites_the_new_settings(tmp_path, monkeypatch):
-    old, _ = machine(tmp_path, "a", monkeypatch)
-    old_store = StateStore(tmp_path / "a/data")
-    new, _ = machine(tmp_path, "b", monkeypatch)
-    new_store = StateStore(tmp_path / "b/data")
-    new_store.prefs(1).project = "nuevo"
-    new_store.save()
-    new.sync_data()
-    old_store.prefs(1).project = "viejo"
-    old_store.save()
-    old.sync_data()
-    assert StateStore(tmp_path / "bucket/data").prefs(1).project == "nuevo"
+def test_two_instances_take_turns_without_losing_settings(tmp_path, monkeypatch):
+    """Al desplegar conviven dos: lo que guarda una lo ve la otra, atienda quien atienda."""
+    pair = []
+    for name in "ab":
+        vault, _ = machine(tmp_path, name, monkeypatch)
+        store, history = StateStore(tmp_path / name / "data"), GroupHistory(tmp_path / name / "data")
+        vault.on_reload += [store.reload, history.reload]
+        pair.append((vault, store, history))
+    for i in range(6):
+        vault, store, history = pair[i % 2]
+        vault.claim()
+        assert len(store.data.chats) == i
+        store.prefs(i + 1).project = f"p{i}"
+        store.save()
+        history.add(-1, "Ana", f"m{i}.", "hoy")
+        vault.sync_data()
+    vault, store, history = pair[0]
+    vault.claim()
+    assert [p.project for p in store.data.chats.values()] == [f"p{i}" for i in range(6)]
+    assert history.take(-1).count("\n") == 5
+    # Quien no ha recargado no pisa lo de la otra.
+    pair[1][1].save()
+    pair[1][0].sync_data()
+    vault.sync_data()
+    assert len(StateStore(tmp_path / "bucket/data").data.chats) == 6
 
 
 def test_picks_up_work_finished_by_the_previous_instance(tmp_path, monkeypatch):
@@ -165,7 +179,7 @@ async def eventually(check, seconds=5.0):
 @pytest.mark.asyncio
 async def test_webhook_only_accepts_telegram_and_ignores_repeats(bot, tmp_path):  # noqa: F811
     vault = Vault(tmp_path / "bucket", settings.DATA_DIR, settings.WORKSPACE_DIR)
-    vault.load()
+    vault.claim()
     async with Cloud(bot, vault) as cloud, httpx.AsyncClient() as http:
         registered = next(p for n, p in bot.calls if n == "setWebhook")
         assert registered["url"] == f"{cloud.url}/telegram" and registered["secret_token"] == cloud.secret
@@ -215,13 +229,14 @@ async def test_stays_awake_exactly_while_there_is_work(bot, tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_superseded_instance_still_finishes(bot, tmp_path):  # noqa: F811
+async def test_insists_until_the_request_reaches_its_own_instance(bot, tmp_path, monkeypatch):  # noqa: F811
     async with Cloud(bot, Vault(None, tmp_path, tmp_path)) as cloud:
-        old = Awake(cloud.url, "clave")
-        async with asyncio.timeout(3):
-            await old.enter()
-        old.leave()
-        await eventually(old._task.done)
+        real, answers = cloud.awake.check, [409, 409]  # las dos primeras caen en otra instancia
+        monkeypatch.setattr(cloud.awake, "check", lambda headers: answers.pop() if answers else real(headers))
+        await asyncio.wait_for(cloud.awake.enter(), 4)
+        assert not answers and cloud.awake._holds
+        cloud.awake.leave()
+        await eventually(lambda: not cloud.awake._holds)
 
 
 @pytest.mark.asyncio

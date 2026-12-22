@@ -2,7 +2,13 @@
 steps:
   - id: imagen
     name: gcr.io/cloud-builders/docker
-    args: [build, -t, $_IMAGE, -f, backend/Dockerfile, .]
+    entrypoint: bash
+    env: [DOCKER_BUILDKIT=1]
+    # Reutiliza las capas de la última imagen: sin cambios de dependencias tarda mucho menos.
+    args:
+      - -c
+      - |
+        docker build -t "$_IMAGE" -t "$_CACHE" --cache-from "$_CACHE" --build-arg BUILDKIT_INLINE_CACHE=1 -f backend/Dockerfile .
   - id: tests
     name: gcr.io/cloud-builders/docker
     entrypoint: bash
@@ -13,5 +19,5 @@ steps:
         docker build -q -t pruebas -f /tmp/Dockerfile . &&
         docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
           --security-opt systempaths=unconfined pruebas .venv/bin/python -m pytest -q -p no:cacheprovider
-images: [$_IMAGE]
+images: [$_IMAGE, $_CACHE]
 timeout: 1800s

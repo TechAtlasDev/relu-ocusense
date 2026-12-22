@@ -209,7 +209,8 @@ class Chat:
                     failure = str(err) or type(err).__name__
 
             if result:
-                state.sessions[project] = result.session_id
+                await asyncio.to_thread(self._projects.vault.claim)
+                self.prefs.sessions[project] = result.session_id
                 self._store.save()
                 if result.is_error and not self._stopping:
                     failure = result.result or "; ".join(result.errors or []) or result.subtype

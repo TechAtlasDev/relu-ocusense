@@ -17,6 +17,9 @@ class GroupHistory:
         self._dir = data_dir / "grupos"
         self._groups: dict[int, deque[dict[str, str]]] = {}
 
+    def reload(self) -> None:
+        self._groups.clear()
+
     def _path(self, chat_id: int) -> Path:
         return self._dir / f"{chat_id}.json"
 

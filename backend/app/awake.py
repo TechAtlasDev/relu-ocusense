@@ -27,7 +27,7 @@ def derive(token: str, purpose: str) -> str:
 
 
 class Superseded(Exception):
-    """Hay una versión más nueva desplegada y la petición llegó a ella."""
+    """La petición llegó a otra instancia."""
 
 
 class Awake:
@@ -80,10 +80,10 @@ class Awake:
                 self._up.set()
                 await asyncio.wait({fresh, idle}, timeout=RENEW_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             elif isinstance(error := fresh.exception(), Superseded):
-                # La petición anterior sigue viva y basta para terminar lo que está en marcha.
-                logger.warning("Hay una versión nueva desplegada; termino lo pendiente")
-                self._up.set()
-                await idle
+                # Si hay una anterior abierta, basta con ella. Si no, se insiste hasta que llegue a esta instancia.
+                waiting = {idle, current[1]} if current and not current[1].done() else {idle}
+                timeout = RENEW_SECONDS if len(waiting) == 2 else 0.5
+                await asyncio.wait(waiting, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             else:
                 logger.warning("No pude abrir la petición que me mantiene activo: %r", error)
                 await asyncio.wait({idle}, timeout=RETRY_SECONDS)
