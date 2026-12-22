@@ -5,14 +5,13 @@ import contextlib
 import hmac
 import logging
 import os
-import subprocess
 import sys
 from collections import deque
 from pathlib import Path
 
 ENV_FILE = Path.home() / ".config" / "cuvo" / "env"
 SECRETS = (
-    "TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDINARY_URL", "GH_TOKEN", "ACCESS_KEY_HASH",
+    "TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDINARY_URL", "ACCESS_KEY_HASH",
 )
 logger = logging.getLogger(__name__)
 
@@ -39,20 +38,7 @@ def adopt_key(store, key_hash: str) -> None:
         store.save()
 
 
-def _setup_github(token: str) -> None:
-    """Deja `gh` y `git push` listos, como en una PC con la sesión iniciada."""
-    run = lambda *args, **kw: subprocess.run(args, check=True, capture_output=True, text=True, timeout=30, **kw)
-    try:
-        run("gh", "auth", "login", "--with-token", input=token)
-        run("gh", "auth", "setup-git")
-        user = run("gh", "api", "user", "--jq", r'"\(.id)+\(.login)@users.noreply.github.com\n\(.login)"').stdout.split()
-        run("git", "config", "--global", "user.email", user[0])
-        run("git", "config", "--global", "user.name", user[1])
-    except (subprocess.SubprocessError, IndexError) as err:
-        logger.error("GitHub no está disponible: %s", getattr(err, "stderr", "") or type(err).__name__)
-
-
-def build_server(app, vault, awake, url: str, github_token: str = ""):
+def build_server(app, vault, awake, url: str):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import PlainTextResponse, Response, StreamingResponse
@@ -104,15 +90,12 @@ def build_server(app, vault, awake, url: str, github_token: str = ""):
         await app.start()
         await set_public_commands(app)
         await app.bot.set_webhook(f"{url}/telegram", secret_token=secret, allowed_updates=UPDATES, max_connections=1)
-        github = asyncio.create_task(asyncio.to_thread(_setup_github, github_token)) if github_token else None
         logger.info("CuVo escucha en %s", url)
         yield
         await app.bot_data["cuvo"].close(restarting=True)
         await asyncio.to_thread(vault.sync_data)
         await app.stop()
         await app.shutdown()
-        if github:
-            await asyncio.gather(github, return_exceptions=True)
 
     routes = [
         Route("/", health), Route("/health", health), Route("/awake", stay_awake),
@@ -144,8 +127,7 @@ def serve(settings) -> None:
 
     async def main() -> None:
         awake = Awake(url, derive(token, "awake"))
-        github = settings.GH_TOKEN.get_secret_value() if settings.GH_TOKEN else ""
-        server = build_server(create_app(store, vault, awake), vault, awake, url, github)
+        server = build_server(create_app(store, vault, awake), vault, awake, url)
         # Cloud Run da 10 segundos entre el aviso de apagado y el corte.
         config = uvicorn.Config(server, host="0.0.0.0", port=settings.PORT, timeout_graceful_shutdown=1, access_log=False)
         await uvicorn.Server(config).serve()

@@ -118,8 +118,6 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "🧩 Borrar skill", str(args.get("name", ""))
         case "Skill":
             return "🧩 Usar skill", str(args.get("skill", "")).removeprefix("cuvo:")
-        case "mcp__cuvo__create_github_repo":
-            return "🐙 Crear repositorio", str(args.get("name", ""))
         case "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ToolSearch":
             return "🗒 Organizarse", ""
         case _:

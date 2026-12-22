@@ -12,6 +12,14 @@ from app.config import BACKEND_DIR, settings
 from app.projects import is_env_file
 
 PACKAGE_REGISTRIES = ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
+# GitHub está prohibido por decisión del usuario: ni leer, ni publicar, ni con una clave que alguien pegue en el chat.
+GITHUB_HOSTS = ["github.com", "githubusercontent.com", "ghcr.io"]
+NO_GITHUB = "GitHub no está permitido en CuVo. No busques otra vía: dilo y sigue sin él."
+_GITHUB = re.compile(
+    rf"(?<![\w-])(?:{'|'.join(map(re.escape, GITHUB_HOSTS))})(?![\w-])"  # una dirección, también con subdominio
+    r"|(?:^|[;&|(`\n])\s*(?:\w+=\S*\s+)*(?:\S*/)?gh(?=\s|$)",  # el comando gh
+    re.IGNORECASE,
+)
 PATH_FIELDS = ("file_path", "path", "notebook_path")
 
 # Carpetas con credenciales que ninguna herramienta de archivos debe abrir.
@@ -57,7 +65,10 @@ def sandbox(auto_allow: bool) -> dict[str, Any]:
         "enabled": True,
         "failIfUnavailable": True,
         "autoAllowBashIfSandboxed": auto_allow,
-        "network": {"allowedDomains": PACKAGE_REGISTRIES},
+        "network": {
+            "allowedDomains": PACKAGE_REGISTRIES,
+            "deniedDomains": [name for host in GITHUB_HOSTS for name in (host, f"*.{host}")],
+        },
         "filesystem": {"denyRead": [str(p) for p in SECRET_DIRS if p.exists()]},
         "credentials": {"envVars": [{"name": n, "mode": "deny"} for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")]},
     }
@@ -75,6 +86,8 @@ def mentions_env_file(command: str) -> bool:
 
 def review(tool: str, args: dict[str, Any], cwd: Path) -> tuple[str, str] | None:
     """Decisión previa a los permisos normales: ("deny" | "ask", motivo) o None."""
+    if tool in ("Bash", "Monitor", "WebFetch") and _GITHUB.search(f"{args.get('command', '')}{args.get('url', '')}"):
+        return "deny", NO_GITHUB
     if tool in ("Bash", "Monitor"):
         if mentions_env_file(str(args.get("command", ""))):
             return "ask", "El comando menciona un archivo .env, que contiene secretos."

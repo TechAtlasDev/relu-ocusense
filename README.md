@@ -1,6 +1,6 @@
 # ⚡ CuVo
 
-Tu asistente personal de programación en Telegram, con Claude. Le escribes desde el móvil y él programa en la nube, aunque tu PC esté apagada: crea webs, te enseña capturas, sube imágenes a Cloudinary y publica repositorios en GitHub. Solo responde a quien se autentica con `/auth`.
+Tu asistente personal de programación en Telegram, con Claude. Le escribes desde el móvil y él programa en la nube, aunque tu PC esté apagada: crea webs, te enseña capturas, sube imágenes a Cloudinary y publica demos. Solo responde a quien se autentica con `/auth`.
 
 👉 **[Instalación, comandos y seguridad](backend/README.md)**
 

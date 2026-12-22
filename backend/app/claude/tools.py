@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -61,17 +60,6 @@ def cloudinary_credentials() -> dict[str, str] | None:
     return {"cloud_name": cloud, "api_key": unquote(url.username), "api_secret": unquote(url.password)}
 
 
-async def _run(*args: str, cwd: Path) -> str:
-    process = await asyncio.create_subprocess_exec(
-        *args, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-    )
-    output, _ = await asyncio.wait_for(process.communicate(), timeout=120)
-    text = output.decode(errors="replace").strip()
-    if process.returncode:
-        raise RuntimeError(text[-800:] or f"{args[0]} terminó con código {process.returncode}")
-    return text
-
-
 def build(host: ToolHost) -> tuple[Any, list[str]]:
     """Devuelve el servidor MCP del proyecto y los nombres de sus herramientas."""
 
@@ -118,43 +106,7 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
         image = base64.b64encode(output.read_bytes()).decode()
         return {"content": [{"type": "image", "data": image, "mimeType": "image/png"}]}
 
-    @tool(
-        "create_github_repo",
-        "Crea un repositorio en el GitHub del usuario a partir del proyecto y sube los commits. "
-        "Necesita al menos un commit. El usuario lo confirma antes.",
-        {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "description": {"type": "string"},
-                "public": {"type": "boolean", "description": "Solo si el usuario lo ha pedido."},
-            },
-            "required": ["name"],
-        },
-    )
-    async def create_github_repo(args: dict[str, Any]) -> dict[str, Any]:
-        name = args["name"]
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}", name):
-            return _text("Nombre de repositorio inválido.", error=True)
-        try:
-            await _run("git", "rev-parse", "--verify", "HEAD", cwd=host.project)
-        except RuntimeError:
-            return _text("El proyecto aún no tiene commits. Haz uno primero.", error=True)
-        # Todo el historial, no solo el último commit: es lo que se va a subir.
-        history = await _run("git", "log", "--all", "--name-only", "--format=", cwd=host.project)
-        if leaked := sorted({f for f in history.splitlines() if f and is_env_file(Path(f).name)}):
-            return _text(f"No lo subo: el historial de git contiene {', '.join(leaked)}.", error=True)
-        visibility = "public" if args.get("public") else "private"
-        label = "PÚBLICO 🌍" if visibility == "public" else "privado 🔒"
-        if not await host.confirm(f"Crear el repositorio {label} «{name}» en GitHub y subir este proyecto"):
-            return _text("El usuario no lo ha autorizado.", error=True)
-        output = await _run(
-            "gh", "repo", "create", name, f"--{visibility}", "--source=.", "--push",
-            f"--description={args.get('description', '')}", cwd=host.project,
-        )
-        return _text(output)
-
-    tools = [tell_user, send_file, screenshot, create_github_repo]
+    tools = [tell_user, send_file, screenshot]
 
     if credentials := cloudinary_credentials():
 

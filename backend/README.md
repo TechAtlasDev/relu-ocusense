@@ -9,7 +9,7 @@ Se despliega desde tu PC con `gcloud`, en el servicio `relu-backend`. La imagen 
 1. **Google Cloud:** `bash deploy/setup-cloud.sh ID_DE_TU_PROYECTO` crea el bucket y una cuenta de servicio que solo puede usar ese bucket.
 2. **Claude:** `claude setup-token` te da un token que usa los límites de tu plan y dura un año.
 3. **Clave de acceso:** `make key` genera la clave de `/auth`.
-4. **Secretos:** `bash deploy/set-secrets.sh ID_DE_TU_PROYECTO` te los pide y los guarda en Secret Manager. Cloudinary y GitHub son opcionales.
+4. **Secretos:** `bash deploy/set-secrets.sh ID_DE_TU_PROYECTO` te los pide y los guarda en Secret Manager. Cloudinary es opcional.
 
 Para publicar cada versión: `bash deploy/deploy.sh ID_DE_TU_PROYECTO`. Después, en Telegram, envía `/auth` y tu clave.
 
@@ -22,7 +22,7 @@ Para publicar cada versión: `bash deploy/deploy.sh ID_DE_TU_PROYECTO`. Después
 
 ## Probar en tu PC
 
-Necesitas `uv`, `git`, `bubblewrap` y `socat`; `gh` y Chromium son opcionales. Crea un bot de pruebas en [@BotFather](https://t.me/BotFather), ejecuta `make setup-env`, pon su token en `.env`, inicia sesión con `claude` y `/login`, y usa `make key` y `make dev`.
+Necesitas `uv`, `git`, `bubblewrap` y `socat`; Chromium es opcional. Crea un bot de pruebas en [@BotFather](https://t.me/BotFather), ejecuta `make setup-env`, pon su token en `.env`, inicia sesión con `claude` y `/login`, y usa `make key` y `make dev`.
 
 ## Comandos
 
@@ -77,6 +77,7 @@ Solo admite webs estáticas o ya compiladas, de hasta 50 MB. No publica archivos
 - **Acceso:** sin `/auth` nada llega al agente. La primera clave correcta vincula el bot a tu cuenta, que queda como principal. Otra cuenta necesita la clave **y** que la apruebes con un botón; desde ese momento puede hacer lo mismo que tú, salvo gestionar cuentas. Hay bloqueo tras 5 fallos, la sesión caduca tras 12 h sin uso. Si pierdes la clave o cambias de cuenta, genera otra con `make key`, guárdala con `deploy/set-secrets.sh` y despliega (en tu PC, `make reset-owner`). Si otra persona lo añade a un grupo, se va.
 - **Comandos:** corren en el sandbox de Claude Code. Escriben solo en el proyecto, y salir a internet (salvo npm y PyPI) o del sandbox pide permiso. En modo Autónomo decide un revisor automático en vez de ti. Si el servidor no permite aislar, pide permiso para cada comando.
 - **Secretos:** los `.env` se guardan con permisos `0600` y fuera de git; en la nube, también en tu bucket privado. Los del propio bot se retiran del entorno al arrancar. Las herramientas de archivos no pueden abrirlos y los comandos que los nombran piden permiso.
+- **Sin GitHub:** está prohibido a propósito. No hay token, ni `gh`, ni herramienta para repositorios, y sus direcciones están bloqueadas para los comandos y la lectura de webs, aunque apruebes un permiso. Los commits se quedan en el proyecto, firmados como «CuVo».
 - **Configuración aislada:** no carga ajustes, hooks ni conectores tuyos o de repositorios clonados.
 
 Límites que conviene conocer:

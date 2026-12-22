@@ -74,3 +74,19 @@ def test_file_tools_cannot_open_credentials(tmp_path):
     assert verdict("Grep", pattern="KEY", glob=".env*") == "deny"
     assert verdict("Read", file_path="src/index.ts") is None
     assert verdict("Grep", pattern="process.env") is None
+
+
+@pytest.mark.parametrize(("tool", "args", "blocked"), [
+    ("Bash", {"command": "gh repo list"}, True),
+    ("Bash", {"command": "cd web && GH_TOKEN=x gh api user"}, True),
+    ("Bash", {"command": "/usr/bin/gh auth status"}, True),
+    ("Bash", {"command": "git push git@github.com:yo/x.git"}, True),
+    ("Bash", {"command": "curl https://raw.githubusercontent.com/a/b/c", "dangerouslyDisableSandbox": True}, True),
+    ("WebFetch", {"url": "https://GitHub.com/yo"}, True),
+    ("Bash", {"command": "git log && echo weigh gh.txt"}, False),
+    ("Bash", {"command": "npm install"}, False),
+    ("WebFetch", {"url": "https://notgithub.com/x"}, False),
+])
+def test_github_is_forbidden(tmp_path, monkeypatch, tool, args, blocked):
+    monkeypatch.setattr(policy, "isolated", lambda: True)
+    assert policy.review(tool, args, tmp_path) == (("deny", policy.NO_GITHUB) if blocked else None)

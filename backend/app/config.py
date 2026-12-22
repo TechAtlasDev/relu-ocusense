@@ -18,8 +18,6 @@ class Settings(BaseSettings):
     CLAUDE_CODE_OAUTH_TOKEN: SecretStr | None = None
     # Opcional: cloudinary://<api_key>:<api_secret>@<cloud_name>
     CLOUDINARY_URL: SecretStr | None = None
-    # Para la nube: en una PC se usa la sesión de `gh`.
-    GH_TOKEN: SecretStr | None = None
 
     # Cloud Run: URL pública del servicio, carpeta donde está montado el bucket y hash de la clave de /auth.
     WEBHOOK_URL: str = ""

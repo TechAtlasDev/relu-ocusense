@@ -2,13 +2,15 @@ FROM node:24-slim AS node
 
 FROM python:3.12-slim
 
-# git, gh y node: herramientas del agente. bubblewrap y socat: aislamiento. chromium: capturas.
+# git y node: herramientas del agente. bubblewrap y socat: aislamiento. chromium: capturas.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bubblewrap ca-certificates chromium curl fonts-liberation fonts-noto-color-emoji gh git procps ripgrep socat unzip \
+        bubblewrap ca-certificates chromium curl fonts-liberation fonts-noto-color-emoji git procps ripgrep socat unzip \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv \
     && useradd --create-home --uid 1000 cuvo \
+    && git config --system user.name CuVo \
+    && git config --system user.email cuvo@localhost \
     && install -d -o cuvo -g cuvo /work
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/

@@ -15,7 +15,6 @@ for name in cuvo-access-key-hash cuvo-claude-token; do
   grep -qx "$name" <<<"$saved" || { echo "Falta el secreto $name: ejecuta deploy/set-secrets.sh" >&2; exit 1; }
 done
 if grep -qx cuvo-cloudinary-url <<<"$saved"; then secrets+=",CLOUDINARY_URL=cuvo-cloudinary-url:latest"; fi
-if grep -qx cuvo-github-token <<<"$saved"; then secrets+=",GH_TOKEN=cuvo-github-token:latest"; fi
 
 [ -n "${2:-}" ] || gcloud builds submit --project="$project" --config=backend/deploy/cloudbuild.yaml --substitutions="_IMAGE=$image,_CACHE=${image%:*}:latest" .
 

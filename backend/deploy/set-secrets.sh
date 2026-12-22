@@ -36,12 +36,10 @@ ask() { # ask SECRETO "pregunta" "patrón" [required] -> $value; vacío = no cam
 
 saved=$(gcloud secrets list --project="$project" --format='value(name)' </dev/null)
 echo "Pega cada valor con Ctrl+Shift+V y pulsa Enter. No se verá al pegarlo."
-ask cuvo-access-key-hash "1/4 Tu clave de /auth (cuvo_…)" '^cuvo_[A-Za-z0-9_-]{43}$' required
+ask cuvo-access-key-hash "1/3 Tu clave de /auth (cuvo_…)" '^cuvo_[A-Za-z0-9_-]{43}$' required
 [[ -z $value ]] || printf %s "$value" | sha256sum | cut -d' ' -f1 | tr -d '\n' | save cuvo-access-key-hash
-ask cuvo-claude-token "2/4 Token de Claude (sk-ant-oat…)" '^sk-ant-oat[A-Za-z0-9_-]{20,}$' required
+ask cuvo-claude-token "2/3 Token de Claude (sk-ant-oat…)" '^sk-ant-oat[A-Za-z0-9_-]{20,}$' required
 [[ -z $value ]] || printf %s "$value" | save cuvo-claude-token
-ask cuvo-cloudinary-url "3/4 Opcional, Enter para saltar: Cloudinary (cloudinary://…)" '^cloudinary://[^:]+:[^@]+@.+$'
+ask cuvo-cloudinary-url "3/3 Opcional, Enter para saltar: Cloudinary (cloudinary://…)" '^cloudinary://[^:]+:[^@]+@.+$'
 [[ -z $value ]] || printf %s "$value" | save cuvo-cloudinary-url
-ask cuvo-github-token "4/4 Opcional, Enter para saltar: GitHub (ghp_… o github_pat_…)" '^(ghp_|github_pat_)[A-Za-z0-9_]+$'
-[[ -z $value ]] || printf %s "$value" | save cuvo-github-token
 echo "Listo: los secretos están guardados."
