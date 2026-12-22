@@ -6,6 +6,9 @@ import os
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from app.clock import default_zone
 
 
 @dataclass
@@ -17,6 +20,7 @@ class ChatPrefs:
     effort: str = "medium"
     mode: str = "acceptEdits"
     sessions: dict[str, str] = field(default_factory=dict)  # proyecto -> conversación de Claude
+    timezone: str = ""  # vacía: la del chat privado del dueño si es un grupo, y si no la del servidor
     briefed: dict[str, str] = field(default_factory=dict)  # proyecto -> huella de las instrucciones que ya conoce
 
 
@@ -68,6 +72,16 @@ class StateStore:
             base = chats.get(str(self.data.owner_id), ChatPrefs())
             chats[str(chat_id)] = ChatPrefs(model=base.model, effort=base.effort, mode=base.mode)
         return chats[str(chat_id)]
+
+    def chosen_zone(self, chat_id: int) -> str:
+        """La que eligió el usuario para este chat, o vacío si no ha dicho dónde está."""
+        chats, blank = self.data.chats, ChatPrefs()
+        own = chats.get(str(chat_id), blank).timezone
+        return own or (chats.get(str(self.data.owner_id), blank).timezone if chat_id < 0 else "")
+
+    def zone(self, chat_id: int) -> ZoneInfo:
+        chosen = self.chosen_zone(chat_id)
+        return ZoneInfo(chosen) if chosen else default_zone()
 
     def migrate(self, old: int, new: int) -> None:
         """Telegram cambia el id de un grupo cuando lo convierte en supergrupo."""

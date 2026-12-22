@@ -10,16 +10,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo
 
 import cloudinary.uploader
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from app import demos, envfile
 from app.claude.screenshot import DEVICES, capture
+from app.clock import find_zone, now_text, place
 from app.config import settings
 from app.memory import GLOBAL, Memory, Skill
 from app.projects import inside, is_env_file
-from app.reminders import DAYS, Reminder, Reminders, now_text, zone
+from app.reminders import DAYS, Reminder, Reminders
 
 SERVER = "cuvo"
 MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif", ".svg", ".mp4", ".webm", ".mov"}
@@ -41,6 +43,8 @@ class ToolHost:
     schedule: Callable[[Reminder], Awaitable[str]]
     sent: Callable[[], dict[int, Any]]  # los mensajes propios que se pueden borrar
     delete_sent: Callable[[list[int]], Awaitable[int]]
+    zone: Callable[[], ZoneInfo]
+    set_zone: Callable[[str], Awaitable[None]]
 
 
 def _text(message: str, error: bool = False) -> dict[str, Any]:
@@ -142,6 +146,7 @@ def build(host: ToolHost) -> tuple[Any, list[str]]:
 
     tools += _memory_tools(host)
     tools += _message_tools(host)
+    tools.append(_zone_tool(host))
     if host.reminders.arm:
         tools += _reminder_tools(host)
     if site := demos.configured():
@@ -286,8 +291,8 @@ def _message_tools(host: ToolHost) -> list[Any]:
     @tool("list_my_messages", "Tus mensajes de este chat que aún se pueden borrar (48 horas), del más antiguo al más reciente, "
           "con su número, hora y comienzo. No incluye el estado del trabajo en curso.", {})
     async def list_my_messages(_args: dict[str, Any]) -> dict[str, Any]:
-        lines = [f"- [{mid}] {datetime.fromtimestamp(m.at, zone()):%d/%m %H:%M} {m.text}" for mid, m in host.sent().items()]
-        return _text("\n".join([f"Ahora: {now_text()}", *(lines or ["No hay ninguno."])]))
+        lines = [f"- [{mid}] {datetime.fromtimestamp(m.at, host.zone()):%d/%m %H:%M} {m.text}" for mid, m in host.sent().items()]
+        return _text("\n".join([f"Ahora: {now_text(host.zone())}", *(lines or ["No hay ninguno."])]))
 
     @tool(
         "delete_my_messages",
@@ -312,6 +317,21 @@ def _message_tools(host: ToolHost) -> list[Any]:
         return _text(f"Borrados: {deleted}.{note}", error=not deleted)
 
     return [list_my_messages, delete_my_messages]
+
+
+def _zone_tool(host: ToolHost) -> Any:
+    @tool("set_timezone", "Guarda la zona horaria del usuario cuando te dice en qué país o ciudad está. Usa el nombre oficial, como "
+          "Europe/Madrid. Si el país tiene varias, pregunta la ciudad. En su chat privado vale también para sus grupos; en un "
+          "grupo, solo para ese grupo.", {"timezone": str})
+    async def set_timezone(args: dict[str, Any]) -> dict[str, Any]:
+        name = find_zone(args["timezone"])
+        if name is None:
+            return _text("No conozco esa zona. Usa un nombre oficial, como America/Bogota.", error=True)
+        await host.set_zone(name)
+        return _text(f"Guardada. Ahora es {now_text(host.zone())}. Los avisos que se repiten a una hora ya siguen la de allí; "
+                     "los de una sola vez conservan su momento: si hay alguno, revísalo con `list_reminders`.")
+
+    return set_timezone
 
 
 def _reminder_tools(host: ToolHost) -> list[Any]:
@@ -349,18 +369,19 @@ def _reminder_tools(host: ToolHost) -> list[Any]:
                 item.next = time.time() + args["in_minutes"] * 60
             elif args.get("at"):
                 try:
-                    item.next = datetime.strptime(args["at"], "%Y-%m-%d %H:%M").replace(tzinfo=zone()).timestamp()
+                    item.next = datetime.strptime(args["at"], "%Y-%m-%d %H:%M").replace(tzinfo=host.zone()).timestamp()
                 except ValueError:
                     raise ValueError("Escribe la fecha así: 2026-12-31 09:00.") from None
             rid = await host.schedule(item)
         except ValueError as err:
             return _text(str(err), error=True)
-        return _text(f"Programado con el código {rid}: {item.describe()}. Próximo aviso: {item.when()}. Confírmaselo al usuario.")
+        return _text(f"Programado con el código {rid}: {item.describe()}. Próximo aviso: {item.when(host.zone())}, "
+                     f"hora de {place(host.zone())}. Confírmaselo al usuario.")
 
     @tool("list_reminders", "Los recordatorios de este chat, con sus códigos, y la hora actual.", {})
     async def list_reminders(_args: dict[str, Any]) -> dict[str, Any]:
-        lines = [f"- [{r}] {i.describe()}; próximo: {i.when()}. Texto: {i.text}" for r, i in host.reminders.of(host.chat_id).items()]
-        return _text("\n".join([f"Ahora: {now_text()}", *(lines or ["No hay ninguno."])]))
+        lines = [f"- [{r}] {i.describe()}; próximo: {i.when(host.zone())}. Texto: {i.text}" for r, i in host.reminders.of(host.chat_id).items()]
+        return _text("\n".join([f"Ahora: {now_text(host.zone())}", *(lines or ["No hay ninguno."])]))
 
     @tool("cancel_reminder", "Borra un recordatorio de este chat por su código. Para cambiar uno, bórralo y crea otro.", {"id": str})
     async def cancel_reminder(args: dict[str, Any]) -> dict[str, Any]:

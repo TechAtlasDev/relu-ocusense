@@ -109,7 +109,7 @@ async def test_claude_deletes_only_its_own_and_never_what_is_in_use(numbered, mo
     chat = numbered.cuvo.chat(OWNER)
     tools.build(tools.ToolHost(
         chat.project_path, None, None, None, chat._memory, OWNER, chat.update, chat._reminders, chat.schedule,
-        chat.deletable, chat.delete_sent,
+        chat.deletable, chat.delete_sent, chat.zone, chat.set_zone,
     ))
     one, two, three = await say(numbered, "uno", "dos", "tres")
     foreign, = await say(numbered, "del grupo", chat_id=-5)

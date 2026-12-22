@@ -9,14 +9,15 @@ from telegram.error import NetworkError
 
 from app.awake import derive
 from app.claude import tools
-from app.reminders import Reminder, Reminders, cloud_alarm, zone
+from app.clock import default_zone
+from app.reminders import Reminder, Reminders, cloud_alarm
 from app.vault import Vault
 from tests.test_bot import OWNER, STRANGER, bot, names  # noqa: F401
 from tests.test_cloud import Cloud
 
 
 def at(text):
-    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=zone()).timestamp()
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=default_zone()).timestamp()
 
 
 # 2026-12-22 es martes.
@@ -33,7 +34,7 @@ def at(text):
 def test_next_time(rule, now, expected):
     item = Reminder(1, "x", **rule)
     item.check()
-    assert datetime.fromtimestamp(item.after(at(now)), zone()) == datetime.fromtimestamp(at(expected), zone())
+    assert datetime.fromtimestamp(item.after(at(now), default_zone()), default_zone()) == datetime.fromtimestamp(at(expected), default_zone())
 
 
 @pytest.mark.parametrize("rule", [
@@ -114,7 +115,7 @@ async def test_far_away_dates_are_armed_in_stages(tmp_path):
 async def test_claude_tool_schedules_or_says_it_failed(chat, monkeypatch):
     found = {}
     monkeypatch.setattr(tools, "create_sdk_mcp_server", lambda name, tools: found.update({t.name: t.handler for t in tools}))
-    host = tools.ToolHost(chat.project_path, None, None, None, chat._memory, 1, chat.update, chat._reminders, chat.schedule, chat.deletable, chat.delete_sent)
+    host = tools.ToolHost(chat.project_path, None, None, None, chat._memory, 1, chat.update, chat._reminders, chat.schedule, chat.deletable, chat.delete_sent, chat.zone, chat.set_zone)
     tools.build(host)
     assert "set_reminder" not in found, "sin despertador no se ofrece"
 

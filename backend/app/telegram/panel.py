@@ -5,11 +5,12 @@ from html import escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.claude.catalog import EFFORTS, MODELS, MODES
+from app.clock import COUNTRIES, now_text, place
 from app.config import settings
 from app.memory import GLOBAL, Memory
 from app.projects import Projects, slugify
 from app.reminders import Reminders
-from app.state import Account, ChatPrefs
+from app.state import Account, ChatPrefs, StateStore
 from app.telegram.ui import shorten
 
 MAX_PROJECTS = 20
@@ -104,14 +105,28 @@ def delete_skill(name: str) -> View:
     return f"🧩 ¿Borro la skill <b>{escape(name)}</b>? No se puede deshacer.", InlineKeyboardMarkup(rows)
 
 
+def clock(store: StateStore, chat_id: int) -> View:
+    zone, chosen = store.zone(chat_id), store.chosen_zone(chat_id)
+    lines = [f"🕐 <b>{escape(now_text(zone).rsplit(' (', 1)[0])}</b>"]
+    if not chosen:
+        lines.append("Aún no me has dicho dónde estás: Telegram no me lo cuenta. ¿En qué país?")
+    lines.append("Si no sale en la lista, dime tu ciudad o escribe <code>/hora Berlin</code>.")
+    lines.append("Vale solo para este grupo." if chat_id < 0 else "Vale para este chat y, si es tu cuenta principal, para tus grupos.")
+    buttons = [
+        _button(f"{'✅ ' if name == chosen else ''}{flag} {country}", f"clock:{name}") for name, (flag, country) in COUNTRIES.items()
+    ]
+    return "\n\n".join(lines), InlineKeyboardMarkup([buttons[i : i + 2] for i in range(0, len(buttons), 2)])
+
+
 def reminders(store: Reminders, chat_id: int) -> View:
-    items = store.of(chat_id)
+    items, zone = store.of(chat_id), store.zone(chat_id)
     size = min(200, 2500 // max(1, len(items)))
     lines = [
-        f"{i}. <b>{escape(shorten(item.text, size))}</b>\n{item.describe()} · próximo: {item.when()}"
+        f"{i}. <b>{escape(shorten(item.text, size))}</b>\n{item.describe()} · próximo: {item.when(zone)}"
         for i, item in enumerate(items.values(), 1)
     ] or ["<i>No hay ninguno.</i>"]
     if store.arm:
+        lines.append(f"🕐 Hora de {escape(place(zone))}. Cámbiala con /hora.")
         lines.append("Para crear uno, dime «recuérdame a las 9 am…» o «cada 2 horas dime que…».")
     else:
         lines.append("⚠️ Los avisos no están activados en este servidor.")

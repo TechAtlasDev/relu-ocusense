@@ -36,6 +36,7 @@ from telegram.ext import (
 from app import demos, envfile
 from app.auth import AuthManager, AuthResult
 from app.awake import Awake
+from app.clock import find_zone, place
 from app.config import settings
 from app.memory import GLOBAL, Memory
 from app.projects import INBOX, Projects, is_env_file, slugify
@@ -68,6 +69,7 @@ OWNER_COMMANDS = [
     BotCommand("detener", "Parar lo que está haciendo"),
     BotCommand("borrar", "Borrar mis mensajes de este chat"),
     BotCommand("recordatorios", "Avisos programados"),
+    BotCommand("hora", "Tu país, para darte bien la hora"),
     BotCommand("contexto", "Instrucciones que recuerdo siempre"),
     BotCommand("skills", "Tareas que he aprendido a hacer"),
     BotCommand("demo", "Ver o retirar la demo del proyecto"),
@@ -100,7 +102,7 @@ class CuVoBot:
         self.history = GroupHistory(settings.DATA_DIR)
         self.memory = Memory(settings.DATA_DIR)
         self.projects.vault.on_reload += [store.reload, self.history.reload, self.memory.reload]
-        self.reminders = Reminders(settings.DATA_DIR)
+        self.reminders = Reminders(settings.DATA_DIR, store.zone)
         self.projects.vault.on_reload += [self.reminders.reload, sent.reload]
         self._awake = awake
         self._chats: dict[int, Chat] = {}
@@ -219,7 +221,7 @@ class CuVoBot:
         elif message.document:
             parts.append(f"[archivo: {message.document.file_name or 'sin nombre'}]")
         if text := " ".join(filter(None, parts)):
-            self.history.add(message.chat_id, user.full_name, text, message.date.astimezone().strftime("%d/%m %H:%M"))
+            self.history.add(message.chat_id, user.full_name, text, message.date.astimezone(self.store.zone(message.chat_id)).strftime("%d/%m %H:%M"))
 
     async def _link(self, chat_id: int, title: str) -> None:
         """Vincula el grupo a un proyecto propio con el nombre del grupo."""
@@ -430,6 +432,11 @@ class CuVoBot:
                 await self.app.bot.send_message(chat.chat_id, f"🧠 Olvidé: <code>{escape(text)}</code>", parse_mode=ParseMode.HTML)
         elif action == "account":
             await self._on_account_button(query, rest)
+        elif action == "clock":
+            if name := find_zone(rest):
+                await chat.set_zone(name)
+                await quietly(query.answer(f"🕐 Hora de {place(chat.zone())}"))
+                await self._edit(query, panel.clock(self.store, chat.chat_id))
         elif action == "wipe":
             await self._on_wipe_button(query, chat, rest)
         elif action == "reminder":
@@ -486,7 +493,7 @@ class CuVoBot:
             except ValueError as err:
                 await quietly(query.answer(str(err), show_alert=True))
                 return
-            await quietly(query.answer(f"😴 Te aviso {item.when()}"))
+            await quietly(query.answer(f"😴 Te aviso {item.when(chat.zone())}"))
             await quietly(query.edit_message_reply_markup(None))
         elif action == "stop":
             stopped = await chat.update(lambda: self.reminders.remove(value, chat.chat_id))
@@ -496,6 +503,19 @@ class CuVoBot:
             removed = await chat.update(lambda: self.reminders.remove(value, chat.chat_id))
             await quietly(query.answer("Borrado" if removed else "Ya no estaba."))
             await self._edit(query, panel.reminders(self.reminders, chat.chat_id))
+
+    # --- La hora -----------------------------------------------------------------------
+
+    async def clock(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat, wanted = self.chat(update.effective_chat.id), " ".join(context.args or [])
+        if wanted:
+            if name := find_zone(wanted):
+                await chat.set_zone(name)
+            else:
+                await update.message.reply_text("No conozco ese lugar. Prueba con una ciudad grande de la misma zona, en inglés.")
+                return
+        text, keyboard = panel.clock(self.store, chat.chat_id)
+        await update.message.reply_html(text, reply_markup=keyboard)
 
     # --- Borrar mis mensajes -----------------------------------------------------------
 
@@ -798,6 +818,7 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["contexto"], bot.context),
         (["recordatorios"], bot.list_reminders),
         (["borrar"], bot.wipe),
+        (["hora"], bot.clock),
         (["skills"], bot.skills),
         (["cuentas"], bot.accounts),
         (["salir", "logout"], bot.logout),

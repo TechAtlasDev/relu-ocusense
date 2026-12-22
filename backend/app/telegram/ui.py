@@ -120,6 +120,8 @@ def describe_tool(name: str, args: dict[str, Any]) -> tuple[str, str]:
             return "🧹 Buscar mis mensajes", ""
         case "mcp__cuvo__delete_my_messages":
             return "🧹 Borrar mis mensajes", ""
+        case "mcp__cuvo__set_timezone":
+            return "🕐 Ajustar la hora", args.get("timezone", "")
         case "mcp__cuvo__set_reminder":
             return "⏰ Programar", shorten(args.get("text", ""))
         case "mcp__cuvo__list_reminders":

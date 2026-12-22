@@ -13,7 +13,6 @@ from claude_agent_sdk.types import CanUseTool
 from app.claude import policy, tools
 from app.config import settings
 from app.memory import Skill, write_plugin
-from app.reminders import now_text
 
 logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = (Path(__file__).parent / "defaults.md").read_text("utf-8")
@@ -23,13 +22,16 @@ SYSTEM_PROMPT = (Path(__file__).parent / "defaults.md").read_text("utf-8")
 class Prompt:
     text: str
     images: list[tuple[str, bytes]] = field(default_factory=list)  # (tipo MIME, contenido)
+    now: str = ""  # la hora local, como la leerá Claude
 
     def content(self) -> list[dict[str, Any]]:
         blocks: list[dict[str, Any]] = [
             {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(data).decode()}}
             for mime, data in self.images
         ]
-        return [*blocks, {"type": "text", "text": f"[Ahora: {now_text()}]"}, {"type": "text", "text": self.text}]
+        if self.now:
+            blocks.append({"type": "text", "text": f"[Ahora: {self.now}]"})
+        return [*blocks, {"type": "text", "text": self.text}]
 
 
 def build_options(
@@ -42,6 +44,7 @@ def build_options(
     write_plugin(plugin, skills)
     env = {
         "CLAUDE_AGENT_SDK_CLIENT_APP": "cuvo",
+        "TZ": host.zone().key,  # para que `date` y los programas den también la hora del usuario
         # El turno acaba cuando Claude responde: lo que siguiera en segundo plano se perdería al apagarse el servidor.
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
     }

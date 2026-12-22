@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock
@@ -19,6 +20,7 @@ from app.awake import Awake
 from app.claude.catalog import EFFORTS, MODELS
 from app.claude.session import SYSTEM_PROMPT, ClaudeSession, Prompt, build_options
 from app.claude.tools import ToolHost
+from app.clock import now_text
 from app.config import settings
 from app.memory import Memory
 from app.projects import Projects
@@ -59,7 +61,7 @@ class Chat:
     ):
         self._sent = sent or SentLog(store.path.parent)
         self._memory = memory or Memory(store.path.parent)
-        self._reminders = reminders or Reminders(store.path.parent)
+        self._reminders = reminders or Reminders(store.path.parent, store.zone)
         self._awake, self._holding = awake or Awake(), False
         self._bot, self.chat_id, self._store, self._projects, self._locks = bot, chat_id, store, projects, locks
         self.interactions = Interactions(
@@ -205,6 +207,7 @@ class Chat:
         prompt = Prompt(
             "\n\n".join([*notes, *(i.text for i in batch if i.text)]) or "Mira lo que te acabo de enviar.",
             [image for i in batch for image in i.images],
+            now_text(self.zone()) + ("" if self._store.chosen_zone(self.chat_id) else ". El usuario no ha dicho en qué país está"),
         )
         reply_to = batch[-1].message_id if self.chat_id < 0 else None  # en un grupo, que se vea a qué responde
         self._stopping = False
@@ -302,14 +305,14 @@ class Chat:
         state = self.prefs
         resume = state.sessions.get(project)
         instructions, skills = self._instructions(), self._memory.skills(project)
-        key = (project, state.model, state.effort, state.mode, instructions, repr(skills))
+        key = (project, self.zone().key, state.model, state.effort, state.mode, instructions, repr(skills))
         if self._session and self._session_key == key and resume:
             return self._session
         await self._drop_session()
         host = ToolHost(
             self._projects.ensure(project), self.send_file, self.interactions.confirm, self.tell,
             self._memory, self.chat_id, self.update, self._reminders, self.schedule,
-            self.deletable, self.delete_sent,
+            self.deletable, self.delete_sent, self.zone, self.set_zone,
         )
         options = build_options(
             host, self.interactions.can_use_tool, state.model, state.effort, state.mode, resume, instructions, skills
@@ -327,6 +330,22 @@ class Chat:
         result = change()
         await asyncio.to_thread(vault.sync_data)
         return result
+
+    def zone(self) -> ZoneInfo:
+        return self._store.zone(self.chat_id)
+
+    async def set_zone(self, name: str) -> None:
+        def change() -> None:
+            self.prefs.timezone = name
+            self._store.save()
+            self._reminders.recalculate()
+
+        await self.update(change)
+        try:
+            await self._reminders.rearm()
+        except httpx.HTTPError:  # se vuelve a intentar con el próximo mensaje
+            logger.exception("No se pudo adelantar el despertador")
+        await asyncio.to_thread(self._projects.vault.sync_data)
 
     async def schedule(self, item: Reminder) -> str:
         """Guarda un recordatorio y pone su despertador, o ninguna de las dos cosas."""

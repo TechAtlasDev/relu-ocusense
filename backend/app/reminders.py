@@ -19,24 +19,14 @@ from zoneinfo import ZoneInfo
 import httpx
 from telegram.error import TelegramError
 
-from app.config import settings
+from app.clock import DAY_NAMES, default_zone, now_text
 from app.state import write_private
 
 logger = logging.getLogger(__name__)
 
 DAYS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
-DAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MAX_PER_CHAT, MAX_TEXT, MIN_EVERY = 30, 1000, 5
 MAX_AHEAD_SECONDS = 28 * 24 * 3600  # Cloud Tasks admite hasta 30 días: lo más lejano se pone por etapas
-
-
-def zone() -> ZoneInfo:
-    return ZoneInfo(settings.TIMEZONE)
-
-
-def now_text(now: float | None = None) -> str:
-    moment = datetime.fromtimestamp(now or time.time(), zone())
-    return f"{DAY_NAMES[moment.weekday()]} {moment:%Y-%m-%d %H:%M}, hora de {settings.TIMEZONE}"
 
 
 def _clock(text: str) -> tuple[int, int]:
@@ -84,14 +74,14 @@ class Reminder:
         last = calendar.monthrange(moment.year, moment.month)[1]
         return not self.month_day or moment.day == min(self.month_day, last)
 
-    def after(self, now: float) -> float:
+    def after(self, now: float, zone: ZoneInfo) -> float:
         """La próxima vez que toca, estrictamente después de `now`."""
-        local = datetime.fromtimestamp(now, zone())
+        local = datetime.fromtimestamp(now, zone)
         if self.time:
             hour, minute = _clock(self.time)
             for offset in range(400):
                 day = local.date() + timedelta(days=offset)
-                moment = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone())
+                moment = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
                 if moment.timestamp() > now and self._fits(moment):
                     return moment.timestamp()
             raise ValueError("Ese día no llega nunca.")
@@ -100,7 +90,7 @@ class Reminder:
         due = base + step * (int((now - base) // step) + 1) if now >= base else base
         if self.start:
             for _ in range(8):
-                moment = datetime.fromtimestamp(due, zone())
+                moment = datetime.fromtimestamp(due, zone)
                 opens, closes = (moment.replace(hour=h, minute=m, second=0, microsecond=0)
                                  for h, m in (_clock(self.start), _clock(self.end)))
                 if self._fits(moment) and opens <= moment <= closes:
@@ -126,15 +116,17 @@ class Reminder:
             return ", de lunes a viernes"
         return f", los {', '.join(DAY_NAMES[d] for d in self.days)}" if self.days else ""
 
-    def when(self) -> str:
-        moment, today = datetime.fromtimestamp(self.next, zone()), datetime.now(zone()).date()
+    def when(self, zone: ZoneInfo) -> str:
+        moment, today = datetime.fromtimestamp(self.next, zone), datetime.now(zone).date()
         day = {0: "hoy", 1: "mañana"}.get((moment.date() - today).days, f"{DAY_NAMES[moment.weekday()]} {moment:%d/%m/%Y}")
         return f"{day} a las {moment:%H:%M}"
 
 
 class Reminders:
-    def __init__(self, data_dir: Path, clock: Callable[[], float] = time.time):
-        self.path, self._clock = data_dir / "reminders.json", clock
+    def __init__(
+        self, data_dir: Path, zone: Callable[[int], ZoneInfo] = default_zone, clock: Callable[[], float] = time.time
+    ):
+        self.path, self.zone, self._clock = data_dir / "reminders.json", zone, clock
         self.arm: Callable[[float], Awaitable[None]] | None = None  # pone el despertador; sin él no hay recordatorios
         self._delivering = asyncio.Lock()
         self.reload()
@@ -154,9 +146,9 @@ class Reminders:
     def add(self, item: Reminder) -> str:
         item.check()
         if item.repeats:
-            item.next = item.after(self._clock())
+            item.next = item.after(self._clock(), self.zone(item.chat_id))
         elif item.next <= self._clock():
-            raise ValueError(f"Esa hora ya pasó. Ahora es {now_text(self._clock())}.")
+            raise ValueError(f"Esa hora ya pasó. Ahora es {now_text(self.zone(item.chat_id), self._clock())}.")
         if len(self.of(item.chat_id)) >= MAX_PER_CHAT:
             raise ValueError(f"Ya hay {MAX_PER_CHAT} recordatorios en este chat. Borra alguno antes.")
         rid = secrets.token_hex(3)
@@ -180,6 +172,14 @@ class Reminders:
     def migrate(self, old: int, new: int) -> None:
         for item in self.of(old).values():
             item.chat_id = new
+        self._save()
+
+    def recalculate(self) -> None:
+        """Tras cambiar la hora de un chat: «a las 9» pasa a ser las 9 de allí. Lo de una sola vez conserva su instante."""
+        now = self._clock()
+        for item in self._items.values():
+            if (item.time or item.start) and item.next > now:
+                item.next = item.after(now, self.zone(item.chat_id))
         self._save()
 
     async def rearm(self) -> None:
@@ -208,7 +208,7 @@ class Reminders:
                     failed = err
                     continue
                 if alive and item.repeats:
-                    item.next = item.after(max(now, item.next))  # puede sonar un instante antes de la hora
+                    item.next = item.after(max(now, item.next), self.zone(item.chat_id))  # puede sonar un instante antes de la hora
                 else:
                     self._items.pop(rid, None)
                 self._save()  # uno a uno: si algo se corta, no se repite lo ya enviado
