@@ -16,23 +16,32 @@ save() { # save NOMBRE < valor
   echo "  ✓ $1"
 }
 
-ask() { # ask "pregunta" "patrón" -> $value; vacío = saltar
+ask() { # ask SECRETO "pregunta" "patrón" [required] -> $value; vacío = no cambiarlo
   while true; do
-    read -rsp "$1: " value
+    read -rsp "$2: " value
     echo
     value=$(printf %s "$value" | tr -d '[:space:]')
-    [[ -z $value || $value =~ $2 ]] && return
-    echo "  No tiene el formato esperado. Prueba otra vez, o pulsa Enter para saltarlo."
+    if [[ -z $value ]]; then
+      if [[ ${4:-} == required ]] && ! grep -qx "$1" <<<"$saved"; then
+        echo "  ✗ No llegó nada y este es obligatorio. Pega con Ctrl+Shift+V y pulsa Enter."
+        continue
+      fi
+      echo "  – sin cambios"
+      return
+    fi
+    [[ $value =~ $3 ]] && return
+    echo "  ✗ Llegaron ${#value} caracteres, pero no con el formato esperado. Cópialo completo y prueba otra vez."
   done
 }
 
-echo "Pega cada valor y pulsa Enter. No verás nada al pegar. Enter vacío = no cambiarlo."
-ask "1/4 Tu clave de /auth (cuvo_…)" '^cuvo_[A-Za-z0-9_-]{43}$'
+saved=$(gcloud secrets list --project="$project" --format='value(name)' </dev/null)
+echo "Pega cada valor con Ctrl+Shift+V y pulsa Enter. No se verá al pegarlo."
+ask cuvo-access-key-hash "1/4 Tu clave de /auth (cuvo_…)" '^cuvo_[A-Za-z0-9_-]{43}$' required
 [[ -z $value ]] || printf %s "$value" | sha256sum | cut -d' ' -f1 | tr -d '\n' | save cuvo-access-key-hash
-ask "2/4 Token de Claude (sk-ant-oat…)" '^sk-ant-oat[A-Za-z0-9_-]{20,}$'
+ask cuvo-claude-token "2/4 Token de Claude (sk-ant-oat…)" '^sk-ant-oat[A-Za-z0-9_-]{20,}$' required
 [[ -z $value ]] || printf %s "$value" | save cuvo-claude-token
-ask "3/4 Opcional: Cloudinary (cloudinary://…)" '^cloudinary://[^:]+:[^@]+@.+$'
+ask cuvo-cloudinary-url "3/4 Opcional, Enter para saltar: Cloudinary (cloudinary://…)" '^cloudinary://[^:]+:[^@]+@.+$'
 [[ -z $value ]] || printf %s "$value" | save cuvo-cloudinary-url
-ask "4/4 Opcional: token de GitHub (ghp_… o github_pat_…)" '^(ghp_|github_pat_)[A-Za-z0-9_]+$'
+ask cuvo-github-token "4/4 Opcional, Enter para saltar: GitHub (ghp_… o github_pat_…)" '^(ghp_|github_pat_)[A-Za-z0-9_]+$'
 [[ -z $value ]] || printf %s "$value" | save cuvo-github-token
-echo "Listo."
+echo "Listo: los secretos están guardados."

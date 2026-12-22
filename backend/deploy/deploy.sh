@@ -28,7 +28,7 @@ gcloud beta run deploy "$service" --quiet --project="$project" --region="$region
   --update-env-vars="WEBHOOK_URL=$url,BACKUP_DIR=/bucket" --update-secrets="$secrets" \
   --remove-env-vars=GEMINI_API_KEY,USE_WEBHOOK,WEBHOOK_SECRET_TOKEN \
   --allow-unauthenticated --execution-environment=gen2 --cpu=2 --memory=4Gi --cpu-boost \
-  --min-instances=0 --max-instances=1 --concurrency=80 --timeout=3600 --cpu-throttling \
+  --min-instances=0 --max-instances=1 --max=1 --concurrency=80 --timeout=3600 --cpu-throttling \
   --clear-volumes --clear-volume-mounts \
   --add-volume="name=work,type=ephemeral-disk,size=10Gi" --add-volume-mount="volume=work,mount-path=/work" \
   --add-volume="name=bucket,type=cloud-storage,bucket=$project-cuvo,mount-options=uid=1000;gid=1000;file-mode=600;dir-mode=700" \
