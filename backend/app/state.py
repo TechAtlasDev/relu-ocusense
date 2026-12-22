@@ -21,10 +21,21 @@ class ChatPrefs:
 
 
 @dataclass
+class Account:
+    """Otra cuenta de Telegram con la clave correcta. No entra hasta que el dueño la aprueba."""
+
+    name: str
+    asked_at: float
+    approved: bool = False
+    last_seen: float | None = None
+
+
+@dataclass
 class State:
     key_hash: str | None = None
     owner_id: int | None = None
     last_seen: float | None = None  # última actividad del dueño con la sesión abierta
+    accounts: dict[str, Account] = field(default_factory=dict)  # además del dueño
     chats: dict[str, ChatPrefs] = field(default_factory=dict)
     menu: str = ""  # huella del menú de comandos publicado
 
@@ -41,6 +52,7 @@ class StateStore:
             return State()
         state = _pick(State, raw)
         state.chats = {chat_id: _pick(ChatPrefs, prefs) for chat_id, prefs in state.chats.items()}
+        state.accounts = {user_id: _pick(Account, account) for user_id, account in state.accounts.items()}
         return state
 
     def reload(self) -> None:

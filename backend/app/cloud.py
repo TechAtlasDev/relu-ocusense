@@ -35,6 +35,7 @@ def adopt_key(store, key_hash: str) -> None:
     """La clave llega como hash. Si cambia, hay que volver a vincular la cuenta de Telegram."""
     if key_hash and key_hash != store.data.key_hash:
         store.data.key_hash, store.data.owner_id, store.data.last_seen = key_hash, None, None
+        store.data.accounts.clear()
         store.save()
 
 

@@ -36,7 +36,8 @@ Necesitas `uv`, `git`, `bubblewrap` y `socat`; `gh` y Chromium son opcionales. C
 | `/contexto` | Ver y borrar lo que recuerda siempre. `/contexto texto` añade para este chat; `/contexto global texto`, para todos |
 | `/skills` | Ver y borrar las tareas que ha aprendido |
 | `/demo` | Ver o retirar la demo pública del proyecto |
-| `/salir` | Cerrar la sesión en todos los chats |
+| `/cuentas` | Ver y retirar otras cuentas con acceso. Solo desde la principal, en privado |
+| `/salir` | Cerrar la sesión de esta cuenta |
 
 También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas mientras trabaja se junta en el siguiente turno.
 
@@ -50,7 +51,7 @@ También acepta fotos, álbumes, archivos y tu `.env` adjunto. Lo que escribas m
 - Lo demás queda como contexto: guarda en disco los últimos 50 mensajes que Claude no ha visto y se los da cuando lo llames.
 - Para usar una foto o un archivo que ya está en el grupo, responde a ese mensaje. Si es un `.env`, responde con `/env`.
 - Cada grupo tiene su conversación, modelo, esfuerzo y modo. Varios grupos trabajan a la vez; si dos comparten proyecto, esperan turno.
-- Solo tú das órdenes y pulsas los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
+- Solo tus cuentas dan órdenes y pulsan los botones, pero todos los miembros ven las respuestas. Si escribes como administrador anónimo, CuVo no puede reconocerte.
 
 Las preferencias por defecto (pila web, Cloudinary, tono…) están en [`app/claude/defaults.md`](app/claude/defaults.md). Edítalas y reinicia el bot.
 
@@ -73,7 +74,7 @@ Solo admite webs estáticas o ya compiladas, de hasta 50 MB. No publica archivos
 
 ## Seguridad
 
-- **Acceso:** sin `/auth` nada llega al agente. La primera clave correcta vincula el bot a tu cuenta y ninguna otra puede entrar, ni con la clave. Hay bloqueo tras 5 fallos, la sesión caduca tras 12 h sin uso. Si pierdes la clave o cambias de cuenta, genera otra con `make key`, guárdala con `deploy/set-secrets.sh` y despliega (en tu PC, `make reset-owner`). Si otra persona lo añade a un grupo, se va.
+- **Acceso:** sin `/auth` nada llega al agente. La primera clave correcta vincula el bot a tu cuenta, que queda como principal. Otra cuenta necesita la clave **y** que la apruebes con un botón; desde ese momento puede hacer lo mismo que tú, salvo gestionar cuentas. Hay bloqueo tras 5 fallos, la sesión caduca tras 12 h sin uso. Si pierdes la clave o cambias de cuenta, genera otra con `make key`, guárdala con `deploy/set-secrets.sh` y despliega (en tu PC, `make reset-owner`). Si otra persona lo añade a un grupo, se va.
 - **Comandos:** corren en el sandbox de Claude Code. Escriben solo en el proyecto, y salir a internet (salvo npm y PyPI) o del sandbox pide permiso. En modo Autónomo decide un revisor automático en vez de ti. Si el servidor no permite aislar, pide permiso para cada comando.
 - **Secretos:** los `.env` se guardan con permisos `0600` y fuera de git; en la nube, también en tu bucket privado. Los del propio bot se retiran del entorno al arrancar. Las herramientas de archivos no pueden abrirlos y los comandos que los nombran piden permiso.
 - **Configuración aislada:** no carga ajustes, hooks ni conectores tuyos o de repositorios clonados.

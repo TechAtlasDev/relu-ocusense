@@ -8,7 +8,7 @@ from app.claude.catalog import EFFORTS, MODELS, MODES
 from app.config import settings
 from app.memory import GLOBAL, Memory
 from app.projects import Projects, slugify
-from app.state import ChatPrefs
+from app.state import Account, ChatPrefs
 from app.telegram.ui import shorten
 
 MAX_PROJECTS = 20
@@ -101,6 +101,16 @@ def skills(store: Memory, project: str) -> View:
 def delete_skill(name: str) -> View:
     rows = [[_button("🗑 Sí, borrar", f"skill:delete:{name}"), _button("‹ Volver", "skill:list")]]
     return f"🧩 ¿Borro la skill <b>{escape(name)}</b>? No se puede deshacer.", InlineKeyboardMarkup(rows)
+
+
+def accounts(approved: dict[int, Account]) -> View:
+    lines = [f"• {escape(a.name)} · <code>{user_id}</code>" for user_id, a in approved.items()] or ["<i>Solo esta.</i>"]
+    text = (
+        "👥 <b>Otras cuentas con acceso</b>\n" + "\n".join(lines) + "\n\nPara añadir una, envía /auth y tu clave desde ella: "
+        "te llegará aquí un botón para aprobarla. Al retirarla deja de poder usarme al momento."
+    )
+    rows = [[_button(f"🗑 Retirar a {a.name}"[:60], f"account:remove:{user_id}")] for user_id, a in approved.items()]
+    return text, InlineKeyboardMarkup(rows)
 
 
 def apply(field: str, value: str, prefs: ChatPrefs, projects: Projects) -> bool:

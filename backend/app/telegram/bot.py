@@ -68,6 +68,7 @@ OWNER_COMMANDS = [
     BotCommand("skills", "Tareas que he aprendido a hacer"),
     BotCommand("demo", "Ver o retirar la demo del proyecto"),
     BotCommand("env", "Ver o guardar variables de entorno"),
+    BotCommand("cuentas", "Quién puede usarme"),
     BotCommand("salir", "Cerrar la sesión"),
 ]
 
@@ -79,6 +80,7 @@ PRESENT = (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR)
 
 AUTH_REPLIES = {
     AuthResult.DENIED: "⛔ Clave incorrecta.",
+    AuthResult.PENDING: "📨 Falta un paso: apruébalo desde la cuenta principal. Le acabo de escribir.",
     AuthResult.LOCKED: "⏳ Demasiados intentos. Prueba dentro de 15 minutos.",
     AuthResult.NOT_CONFIGURED: "🛠 Aún no hay clave. Genérala en tu PC con <code>make key</code>.",
 }
@@ -115,7 +117,7 @@ class CuVoBot:
     # --- Puerta de entrada -------------------------------------------------------
 
     async def guard(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Corre antes que cualquier otro handler y corta todo lo que no venga del dueño autenticado."""
+        """Corre antes que cualquier otro handler y corta todo lo que no venga de una cuenta autenticada."""
         user, chat, message = update.effective_user, update.effective_chat, update.message
         if chat and message and (message.migrate_to_chat_id or message.migrate_from_chat_id):
             await self._migrate(message.migrate_from_chat_id or chat.id, message.migrate_to_chat_id or chat.id)
@@ -147,16 +149,16 @@ class CuVoBot:
             raise ApplicationHandlerStop
         if update.callback_query:
             await quietly(update.callback_query.answer("🔒 Usa /auth para entrar.", show_alert=True))
-        elif message and (command == "/start" or user.id == self.store.data.owner_id):
+        elif message and (command == "/start" or self.auth.is_trusted(user.id)):
             await message.reply_html("🔒 <b>Este bot es privado.</b>\nUsa /auth para entrar.")
         raise ApplicationHandlerStop
 
     # --- Grupos ----------------------------------------------------------------------
 
     async def _guard_group(self, update: Update, user: User) -> None:
-        """En un grupo solo manda el dueño. Lo que digan los demás se guarda como contexto."""
+        """En un grupo solo mandan el dueño y las cuentas que aprobó. Lo que digan los demás se guarda como contexto."""
         message, chat = update.message, update.effective_chat
-        is_owner = user.id == self.store.data.owner_id
+        is_owner = self.auth.is_trusted(user.id)
         if update.my_chat_member:
             await self._membership_changed(update, is_owner)
             raise ApplicationHandlerStop
@@ -272,12 +274,18 @@ class CuVoBot:
             return
         self._awaiting_key.discard(user.id)
         deleted = await quietly(message.delete())
-        result = self.auth.login(user.id, key)
+        name = user.full_name + (f" (@{user.username})" if user.username else "")
+        result = self.auth.login(user.id, key, name)
         chat_id = update.effective_chat.id
         if result is not AuthResult.OK:
             logger.warning("Acceso rechazado (%s) para el usuario %s", result.value, user.id)
             await self.app.bot.send_message(chat_id, AUTH_REPLIES[result], parse_mode=ParseMode.HTML)
+            if result is AuthResult.PENDING:
+                await self._ask_owner(user.id, name)
             return
+        await self._welcome(chat_id, user.first_name, bool(deleted))
+
+    async def _welcome(self, chat_id: int, first_name: str, deleted: bool = True) -> None:
         project = self.store.prefs(chat_id).project
         self.projects.ensure(project)
         self.store.save()
@@ -285,7 +293,7 @@ class CuVoBot:
         warning = "" if deleted else "\n\n⚠️ No pude borrar el mensaje con tu clave: bórralo tú."
         await self.app.bot.send_message(
             chat_id,
-            f"✅ <b>¡Hola, {escape(user.first_name)}!</b> Estoy en 📁 <b>{escape(project)}</b>.\n\n"
+            f"✅ <b>¡Hola, {escape(first_name)}!</b> Estoy en 📁 <b>{escape(project)}</b>.\n\n"
             "Cuéntame qué construimos. Puedes mandarme fotos, archivos o un <code>.env</code>.\n"
             f"/ajustes para elegir modelo, esfuerzo y proyecto.\n"
             f"Para tener varios a la vez, añádeme a un grupo por proyecto.{warning}",
@@ -294,8 +302,61 @@ class CuVoBot:
 
     async def logout(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         self.auth.logout(update.effective_user.id)
+        if self.auth.anyone_inside():  # la otra cuenta puede tener agentes trabajando
+            await update.message.reply_html("👋 Sesión cerrada en esta cuenta. La otra sigue dentro.")
+            return
         await self.close()
         await update.message.reply_html("👋 Sesión cerrada en todos los chats.")
+
+    # --- Otras cuentas -------------------------------------------------------------------
+
+    async def _ask_owner(self, user_id: int, name: str) -> None:
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Autorizar", callback_data=f"account:yes:{user_id}"),
+            InlineKeyboardButton("⛔ Rechazar", callback_data=f"account:no:{user_id}"),
+        ]])
+        await self.app.bot.send_message(
+            self.store.data.owner_id,
+            f"🔐 <b>Otra cuenta quiere usar CuVo</b>\n{escape(name)}\nID <code>{user_id}</code>\n\n"
+            "Ha enviado la clave correcta. Si la autorizas, podrá hacer lo mismo que tú: ver tus proyectos, "
+            "ejecutar comandos y aprobar permisos.\n\n<b>Si no eres tú, recházala.</b>",
+            parse_mode=ParseMode.HTML, reply_markup=keyboard,
+        )
+
+    async def accounts(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if not self.auth.is_owner(update.effective_user.id):
+            await message.reply_text("🔒 Las cuentas se gestionan desde la principal.")
+        elif update.effective_chat.id < 0:
+            await message.reply_text("🤫 Escríbeme /cuentas en privado.")
+        else:
+            text, keyboard = panel.accounts(self.auth.approved())
+            await message.reply_html(text, reply_markup=keyboard)
+
+    async def _on_account_button(self, query: CallbackQuery, rest: str) -> None:
+        action, _, raw = rest.partition(":")
+        if not self.auth.is_owner(query.from_user.id):
+            await quietly(query.answer("🔒 Solo desde la cuenta principal.", show_alert=True))
+            return
+        await quietly(query.answer())
+        user_id = int(raw)
+        if action == "yes":
+            account = self.auth.approve(user_id)
+            text = f"✅ <b>{escape(account.name)}</b> ya puede usar CuVo." if account else "⌛ Esa petición caducó. Que repita /auth."
+            await self._edit(query, (f"{text}\n\nVer o retirar cuentas: /cuentas", None))
+            if account:
+                await quietly(self._welcome(user_id, account.name.partition(" (@")[0]))
+        elif action == "no":
+            if not self.auth.is_trusted(user_id):
+                self.auth.remove(user_id)
+            text = "⛔ <b>Rechazada.</b>\n\nSi no eras tú, alguien tiene tu clave: cámbiala por otra cuanto antes."
+            await self._edit(query, (text, None))
+        elif action == "remove":
+            if self.auth.remove(user_id):
+                if chat := self._chats.pop(user_id, None):
+                    await chat.close()
+                await quietly(self.app.bot.delete_my_commands(scope=BotCommandScopeChat(user_id)))
+            await self._edit(query, panel.accounts(self.auth.approved()))
 
     # --- Ajustes -------------------------------------------------------------------
 
@@ -356,6 +417,8 @@ class CuVoBot:
             await self._edit(query, panel.memory(self.memory, chat.chat_id))
             if text:  # por si fue sin querer
                 await self.app.bot.send_message(chat.chat_id, f"🧠 Olvidé: <code>{escape(text)}</code>", parse_mode=ParseMode.HTML)
+        elif action == "account":
+            await self._on_account_button(query, rest)
         elif action == "skill":
             await self._on_skill_button(query, chat, rest)
         elif action == "view":
@@ -373,7 +436,7 @@ class CuVoBot:
             await quietly(query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard))
 
     @staticmethod
-    async def _edit(query: CallbackQuery, view: panel.View) -> None:
+    async def _edit(query: CallbackQuery, view: tuple[str, InlineKeyboardMarkup | None]) -> None:
         await quietly(query.edit_message_text(view[0], parse_mode=ParseMode.HTML, reply_markup=view[1]))
 
     # --- Memoria y skills --------------------------------------------------------------
@@ -627,6 +690,7 @@ def create_app(store: StateStore, vault: Vault | None = None, awake: Awake | Non
         (["demo"], bot.demo),
         (["contexto"], bot.context),
         (["skills"], bot.skills),
+        (["cuentas"], bot.accounts),
         (["salir", "logout"], bot.logout),
     ):
         app.add_handler(CommandHandler(names, callback, filters=only_new))

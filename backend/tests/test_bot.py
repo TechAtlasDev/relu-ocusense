@@ -10,7 +10,7 @@ from telegram.request import HTTPXRequest
 
 from app.auth import hash_key
 from app.config import settings
-from app.state import StateStore
+from app.state import Account, StateStore
 from app.telegram.bot import check_webhook, create_app
 from app.telegram.chat import Chat
 
@@ -118,8 +118,10 @@ async def test_auth_deletes_the_key_and_opens_the_chat(bot):
     assert "Ana&lt;b&gt;" in str(calls)
     await bot.text("hazme una web")
     assert [i.text for i in bot.submitted] == ["hazme una web"]
-    # Otra cuenta no entra ni teniendo la clave.
-    assert "incorrecta" in str(await bot.text("/auth clave", STRANGER))
+    # Otra cuenta no entra solo con la clave.
+    await bot.text("/auth clave", STRANGER)
+    await bot.text("déjame entrar", STRANGER)
+    assert len(bot.submitted) == 1
     await bot.text("/salir")
     await bot.text("sigues ahí?")
     assert len(bot.submitted) == 1
@@ -170,3 +172,46 @@ async def test_refuses_to_steal_a_token_in_use(bot):
     bot.files["webhook"] = "https://otro.run.app/webhook"
     with pytest.raises(SystemExit):
         await check_webhook(bot.app)
+
+
+@pytest.mark.asyncio
+async def test_second_account_enters_only_after_the_owner_approves(bot):
+    await bot.text("/auth clave")
+    calls = await bot.text("/auth clave", STRANGER)
+    assert names(calls)[0] == "deleteMessage"
+    asked = [p for n, p in calls if n == "sendMessage" and p["chat_id"] == OWNER]
+    assert len(asked) == 1 and f"account:yes:{STRANGER}" in str(asked) and "Beto" in str(asked)
+
+    await bot.press(f"account:yes:{STRANGER}", STRANGER)  # no puede aprobarse a sí misma
+    await bot.text("hola", STRANGER)
+    assert bot.submitted == []
+    assert "Hola, Beto" in str(await bot.press(f"account:yes:{STRANGER}"))
+    await bot.text("hola", STRANGER)
+    await bot.group("cuvo, hola", STRANGER)
+    assert [c for c, *_ in bot.received] == [STRANGER, -5]
+
+    # Aprobada manda igual, pero no gestiona cuentas.
+    assert "desde la principal" in str(await bot.text("/cuentas", STRANGER))
+    bot.store.data.accounts["9"] = Account("Otro", 0, approved=True)
+    await bot.press("account:remove:9", STRANGER)
+    assert "9" in bot.store.data.accounts
+    assert "sigue dentro" in str(await bot.text("/salir", STRANGER))
+    await bot.text("/auth clave", STRANGER)
+
+    assert "Beto" in str(await bot.text("/cuentas"))
+    await bot.press(f"account:remove:{STRANGER}")
+    await bot.text("sigo?", STRANGER)
+    await bot.group("cuvo, sigo?", STRANGER)
+    assert len(bot.received) == 2
+
+
+@pytest.mark.asyncio
+async def test_rejecting_never_removes_an_approved_account(bot):
+    await bot.text("/auth clave")
+    await bot.text("/auth clave", STRANGER)
+    assert "alguien tiene tu clave" in str(await bot.press(f"account:no:{STRANGER}"))
+    assert "caducó" in str(await bot.press(f"account:yes:{STRANGER}"))
+    await bot.text("/auth clave", STRANGER)
+    await bot.press(f"account:yes:{STRANGER}")
+    await bot.press(f"account:no:{STRANGER}")  # botón viejo
+    assert bot.cuvo.auth.is_trusted(STRANGER)

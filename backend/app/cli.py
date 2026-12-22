@@ -17,6 +17,7 @@ def main() -> None:
     _lock = acquire_lock(settings.DATA_DIR)
     store = StateStore(settings.DATA_DIR)
     store.data.last_seen = None
+    store.data.accounts.clear()
     if args.command == "keygen":
         key = generate_key()
         store.data.key_hash = hash_key(key)
