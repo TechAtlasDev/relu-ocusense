@@ -12,14 +12,28 @@ from app.config import BACKEND_DIR, settings
 from app.projects import is_env_file
 
 PACKAGE_REGISTRIES = ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
-# GitHub está prohibido por decisión del usuario: ni leer, ni publicar, ni con una clave que alguien pegue en el chat.
-GITHUB_HOSTS = ["github.com", "githubusercontent.com", "ghcr.io"]
-NO_GITHUB = "GitHub no está permitido en CuVo. No busques otra vía: dilo y sigue sin él."
-_GITHUB = re.compile(
-    rf"(?<![\w-])(?:{'|'.join(map(re.escape, GITHUB_HOSTS))})(?![\w-])"  # una dirección, también con subdominio
+# GitHub es solo de lectura por decisión del usuario: clonar y descargar sí, publicar nunca, ni con una clave pegada en el chat.
+GITHUB_READ = ["github.com", "codeload.github.com", "*.githubusercontent.com"]
+# Aquí se crean repositorios, versiones y archivos; y el servidor de metadatos da la identidad de la cuenta de Google Cloud.
+FORBIDDEN_HOSTS = ["api.github.com", "uploads.github.com", "metadata.google.internal", "169.254.169.254"]
+NO_PUBLISH = (
+    "No está permitido subir código ni usar la cuenta del servidor. Clonar y descargar repositorios públicos sí: "
+    "usa git clone o curl. No busques otra vía para subirlo."
+)
+_PUBLISH = re.compile(
+    r"\bgit(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:subtree\s+)?(?:push|send-pack)\b"
+    r"|\breceive-pack\b"
+    rf"|(?<![\w.-])(?:{'|'.join(map(re.escape, FORBIDDEN_HOSTS))})(?![\w-])"
     r"|(?:^|[;&|(`\n])\s*(?:\w+=\S*\s+)*(?:\S*/)?gh(?=\s|$)",  # el comando gh
     re.IGNORECASE,
 )
+# Segunda barrera: git manda cualquier subida a GitHub a una dirección que no existe, aunque la lance un script.
+_NOWHERE = "url.https://subir-no-permitido.invalid/.pushInsteadOf"
+_REMOTES = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/", "git://github.com/"]
+GIT_ENV = {"GIT_CONFIG_COUNT": str(len(_REMOTES)), "GIT_TERMINAL_PROMPT": "0"} | {
+    name: value for i, remote in enumerate(_REMOTES)
+    for name, value in ((f"GIT_CONFIG_KEY_{i}", _NOWHERE), (f"GIT_CONFIG_VALUE_{i}", remote))
+}
 PATH_FIELDS = ("file_path", "path", "notebook_path")
 
 # Carpetas con credenciales que ninguna herramienta de archivos debe abrir.
@@ -66,8 +80,8 @@ def sandbox(auto_allow: bool) -> dict[str, Any]:
         "failIfUnavailable": True,
         "autoAllowBashIfSandboxed": auto_allow,
         "network": {
-            "allowedDomains": PACKAGE_REGISTRIES,
-            "deniedDomains": [name for host in GITHUB_HOSTS for name in (host, f"*.{host}")],
+            "allowedDomains": [*PACKAGE_REGISTRIES, *GITHUB_READ],
+            "deniedDomains": FORBIDDEN_HOSTS,
         },
         "filesystem": {"denyRead": [str(p) for p in SECRET_DIRS if p.exists()]},
         "credentials": {"envVars": [{"name": n, "mode": "deny"} for n in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")]},
@@ -86,8 +100,8 @@ def mentions_env_file(command: str) -> bool:
 
 def review(tool: str, args: dict[str, Any], cwd: Path) -> tuple[str, str] | None:
     """Decisión previa a los permisos normales: ("deny" | "ask", motivo) o None."""
-    if tool in ("Bash", "Monitor", "WebFetch") and _GITHUB.search(f"{args.get('command', '')}{args.get('url', '')}"):
-        return "deny", NO_GITHUB
+    if tool in ("Bash", "Monitor", "WebFetch") and _PUBLISH.search(f"{args.get('command', '')}{args.get('url', '')}"):
+        return "deny", NO_PUBLISH
     if tool in ("Bash", "Monitor"):
         if mentions_env_file(str(args.get("command", ""))):
             return "ask", "El comando menciona un archivo .env, que contiene secretos."

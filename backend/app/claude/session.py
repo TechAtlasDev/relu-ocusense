@@ -44,6 +44,7 @@ def build_options(
     write_plugin(plugin, skills)
     env = {
         "CLAUDE_AGENT_SDK_CLIENT_APP": "cuvo",
+        **policy.GIT_ENV,
         "TZ": host.zone().key,  # para que `date` y los programas den también la hora del usuario
         # El turno acaba cuando Claude responde: lo que siguiera en segundo plano se perdería al apagarse el servidor.
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",

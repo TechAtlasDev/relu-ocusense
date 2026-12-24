@@ -1,13 +1,17 @@
 """Copia de proyectos, conversaciones y ajustes en un bucket: el disco de Cloud Run se borra en cada reinicio."""
 
+import contextlib
+import hashlib
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,7 +31,10 @@ class Vault:
         self._id = uuid.uuid4().hex
         self._seen: dict[str, str] = {}  # proyecto -> versión de la copia que hay en disco
         self._synced: dict[Path, str] = {}  # archivo -> contenido que ya está en el bucket
-        self._lock = threading.RLock()
+        self._saved: dict[Path, str] = {}  # copia -> huella de la carpeta que contiene
+        self._saving: set[str] = set()
+        self._lock = threading.RLock()  # ajustes
+        self._project_locks: defaultdict[str, threading.RLock] = defaultdict(threading.RLock)
         self.on_reload: list[Callable[[], None]] = []
 
     # --- Ajustes e historial de grupos -------------------------------------------------
@@ -91,45 +98,95 @@ class Vault:
         return config / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(self._workspace / project))
 
     def save(self, project: str) -> None:
-        if not self.bucket or not (self._workspace / project).is_dir():
+        """Sube lo que haya cambiado: la conversación casi siempre, el proyecto solo si se tocó algún archivo.
+
+        No usa el candado de los ajustes: copiar un proyecto grande tarda minutos y no debe frenar los mensajes.
+        """
+        folder = self._workspace / project
+        if not self.bucket or not folder.is_dir():
             return
         archive, version = self._paths(project)
-        conversations = self._conversations(project)
-        with self._lock, tempfile.TemporaryDirectory(prefix="cuvo-copia-") as tmp:
+        with self._project_locks[project]:
+            self._saving.add(project)
+            try:
+                # Primero la conversación, que pesa poco: si algo se corta, al menos no se pierde.
+                changed = self._upload(self._conversations(project), self._talk(project))
+                changed = self._upload(folder, archive) or changed
+                if changed:
+                    self._seen[project] = uuid.uuid4().hex
+                    version.write_text(self._seen[project])
+            finally:
+                self._saving.discard(project)
+
+    def _talk(self, project: str) -> Path:
+        assert self.bucket
+        return self.bucket / "conversations" / f"{project}.tar.gz"
+
+    def _upload(self, folder: Path, archive: Path) -> bool:
+        if not folder.is_dir():
+            return False
+        current = _fingerprint(folder)  # antes de copiar: lo que cambie mientras tanto irá en la siguiente
+        if self._saved.get(archive) == current and archive.exists():
+            return False
+        with tempfile.TemporaryDirectory(prefix="cuvo-copia-") as tmp:
             local = Path(tmp) / "copia.tar.gz"
-            command = ["tar", "-czf", str(local), "--ignore-failed-read", "--warning=no-file-changed"]
+            command = ["tar", "--use-compress-program=gzip -1", "-cf", str(local), "--ignore-failed-read", "--warning=no-file-changed"]
             command += [f"--exclude={name}" for name in REBUILDABLE]
-            command += ["-C", str(self._workspace), f"./{project}"]
-            if conversations.is_dir():
-                command += ["-C", str(conversations.parent), f"./{conversations.name}"]
-            done = subprocess.run(command, check=False, capture_output=True, text=True)
+            done = subprocess.run([*command, "-C", str(folder.parent), f"./{folder.name}"], check=False, capture_output=True, text=True)
             if done.returncode > 1:  # 1 = algún archivo cambió mientras se copiaba
-                raise RuntimeError(f"No se pudo copiar {project}: {done.stderr[-300:]}")
+                raise RuntimeError(f"No se pudo copiar {folder.name}: {done.stderr[-300:]}")
+            archive.parent.mkdir(parents=True, exist_ok=True)
             # El objeto solo aparece en el bucket al cerrarlo: nunca queda una copia a medias.
             shutil.copyfile(local, archive)
-            self._seen[project] = uuid.uuid4().hex
-            version.write_text(self._seen[project])
+        self._saved[archive] = current
+        return True
 
     def refresh(self, project: str) -> bool:
         """Trae la copia si otra instancia guardó una más nueva. Devuelve si cambió el disco."""
-        if not self.bucket:
+        if not self.bucket or project in self._saving:  # si la estoy guardando, la buena es la mía
             return False
         archive, version = self._paths(project)
-        with self._lock:
+        with self._project_locks[project]:
             if not archive.exists():
                 return False
             latest = version.read_text() if version.exists() else ""
-            if (self._workspace / project).exists() and self._seen.get(project) == latest:
+            folder = self._workspace / project
+            if folder.exists() and self._seen.get(project) == latest:
                 return False
             self._workspace.mkdir(parents=True, exist_ok=True)
+            conversations, talk = self._conversations(project), self._talk(project)
             with tempfile.TemporaryDirectory(prefix=".restaurar-", dir=self._workspace) as tmp:
-                subprocess.run(["tar", "-xzf", str(archive), "-C", tmp], check=True, capture_output=True)
-                _replace(Path(tmp) / project, self._workspace / project)
-                conversations = self._conversations(project)
-                if (restored := Path(tmp) / conversations.name).is_dir():
-                    _replace(restored, conversations)
+                # Las copias antiguas llevan la conversación dentro; si hay una aparte, es más nueva y la sustituye.
+                for source in (archive, talk):
+                    if source.exists():
+                        target = Path(tmp) / source.parent.name
+                        target.mkdir()
+                        subprocess.run(["tar", "-xzf", str(source), "-C", str(target)], check=True, capture_output=True)
+                _replace(Path(tmp) / archive.parent.name / project, folder)
+                for origin in (talk, archive):
+                    if (restored := Path(tmp) / origin.parent.name / conversations.name).is_dir():
+                        _replace(restored, conversations)
+                        break
+            self._saved[archive] = _fingerprint(folder)
+            if talk.exists():
+                self._saved[talk] = _fingerprint(conversations)
             self._seen[project] = latest
             return True
+
+
+def _fingerprint(folder: Path) -> str:
+    """Cambia si cambia cualquier archivo que se copie. Mira fechas y tamaños, no el contenido: es casi instantáneo."""
+    digest = hashlib.sha256()
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in REBUILDABLE)
+        for name in [*dirs, *sorted(files)]:
+            path = os.path.join(base, name)
+            with contextlib.suppress(FileNotFoundError):
+                info = os.lstat(path)
+                when = 0 if stat.S_ISDIR(info.st_mode) else info.st_mtime_ns
+                size = 0 if stat.S_ISDIR(info.st_mode) else info.st_size
+                digest.update(f"{os.path.relpath(path, folder)}\0{size}\0{when}\0{info.st_mode}\n".encode(errors="surrogateescape"))
+    return digest.hexdigest()
 
 
 def _replace(source: Path, target: Path) -> None:

@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 BURST_SECONDS = 1.0  # álbumes y textos largos llegan partidos en varios mensajes
 INTERRUPT_GRACE_SECONDS = 10
 IDLE_SECONDS = 15 * 60  # después se cierra el proceso de Claude; el historial se reanuda solo
+RESTORE_NOTICE_SECONDS = 2
 CHECKPOINT_SECONDS = 5 * 60  # en trabajos largos, cada cuánto se copia el proyecto
 PHOTO_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
@@ -75,6 +76,8 @@ class Chat:
         self._status: LiveStatus | None = None
         self._stopping = False
         self._notes: list[str] = []
+        self._unsaved: set[str] = set()  # proyectos con una copia pendiente
+        self._saver: asyncio.Task | None = None
 
     @property
     def busy(self) -> bool:
@@ -110,12 +113,33 @@ class Chat:
     async def refresh(self) -> None:
         """Antes de tocar el proyecto: recoge lo que haya guardado otra instancia."""
         project = self.prefs.project
-        if not self._locks[project].locked() and await asyncio.to_thread(self._projects.vault.refresh, project):
+        if self._locks[project].locked():
+            return
+        restoring = asyncio.create_task(asyncio.to_thread(self._projects.vault.refresh, project))
+        done, _ = await asyncio.wait({restoring}, timeout=RESTORE_NOTICE_SECONDS)
+        if not done:
+            text = "📦 Estaba dormido: recupero el proyecto y te respondo."
+            await quietly(self._bot.send_message(self.chat_id, text, disable_notification=True))
+        if await restoring:
             await self._drop_session()
 
-    async def backup(self) -> None:
+    async def save_soon(self) -> None:
+        """Copia el proyecto en segundo plano, sin frenar el siguiente mensaje. La instancia sigue despierta hasta acabar."""
+        self._unsaved.add(self.prefs.project)
+        if self._saver is None or self._saver.done():
+            await self._awake.enter()
+            self._saver = asyncio.create_task(self._save_pending())
+
+    async def _save_pending(self) -> None:
         try:
-            await asyncio.to_thread(self._projects.vault.save, self.prefs.project)
+            while self._unsaved:
+                await self.backup(self._unsaved.pop())
+        finally:
+            self._awake.leave()
+
+    async def backup(self, project: str) -> None:
+        try:
+            await asyncio.to_thread(self._projects.vault.save, project)
         except Exception:
             logger.exception("No se pudo guardar la copia")
             await quietly(self._bot.send_message(self.chat_id, "⚠️ No pude guardar la copia del proyecto. Mira el log."))
@@ -155,6 +179,8 @@ class Chat:
         if self._worker:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
+        if self._saver:
+            await asyncio.gather(self._saver, return_exceptions=True)
         await self._drop_session()
 
     # --- Turnos ----------------------------------------------------------------
@@ -223,7 +249,7 @@ class Chat:
                 await asyncio.sleep(0.3)
             try:
                 if not self._stopping:
-                    async with lock, self._checkpoints():
+                    async with lock, self._checkpoints(project):
                         result = await self._ask(prompt, project, status)
             except Exception as err:
                 await self._drop_session()
@@ -254,15 +280,15 @@ class Chat:
         finally:
             self._status = None
             self._stopping = False
-            await self.backup()
             await asyncio.to_thread(self._projects.vault.sync_data)
+            await self.save_soon()
 
     @contextlib.asynccontextmanager
-    async def _checkpoints(self):
+    async def _checkpoints(self, project: str):
         async def loop() -> None:
             while True:
                 await asyncio.sleep(CHECKPOINT_SECONDS)
-                await self.backup()
+                await self.backup(project)
 
         task = asyncio.create_task(loop())
         try:

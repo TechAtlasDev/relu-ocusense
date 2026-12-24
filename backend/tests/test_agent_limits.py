@@ -137,19 +137,21 @@ async def test_subagents_work_in_parallel_and_finish_before_the_turn(chat, monke
     assert "Delegar" in final and "↳" in final
 
 
-async def test_github_is_blocked_without_even_asking(chat, monkeypatch, tmp_path):
+async def test_github_is_read_only_without_even_asking(chat, monkeypatch, tmp_path):
     chat.fake.answer = lambda _html: 0  # aunque el usuario lo aprobara todo
     for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
         monkeypatch.setenv(name, "CuVo")  # en la imagen lo pone /etc/gitconfig
     api = await play(chat, monkeypatch, tmp_path, "acceptEdits", [
-        ("Bash", {"command": "git clone https://github.com/a/b"}),
+        ("Bash", {"command": "git push https://github.com/a/b HEAD"}),
         ("WebFetch", {"url": "https://api.github.com/user", "prompt": "x"}),
         ("Bash", {"command": "H=git; curl -sS -m 5 https://api.${H}hub.com/user"}),  # la dirección no se ve en el texto
         ("Bash", {"command": "git commit -q --allow-empty -m x && echo hecho"}),
+        ("Bash", {"command": "curl -sS -m 5 -o /dev/null https://github.com/ 2>&1; echo fin"}),
     ])
-    assert "no está permitido" in api.results[0] and "no está permitido" in api.results[1]
+    assert "No está permitido subir" in api.results[0] and "No está permitido subir" in api.results[1]
     assert '"login"' not in api.results[2] and "Requires authentication" not in api.results[2]
     assert "hecho" in api.results[3], "los commits locales siguen funcionando"
+    assert "deny list" not in api.results[4] and "403" not in api.results[4], "descargar está permitido"
     assert not any("¿Lo autorizas?" in m for m in chat.fake.sent("message"))
 
 

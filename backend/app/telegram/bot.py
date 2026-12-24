@@ -673,7 +673,7 @@ class CuVoBot:
             lines.append("\n⚠️ No pude borrar tu mensaje: bórralo tú.")
         await self.app.bot.send_message(chat.chat_id, "\n".join(lines)[:4000], parse_mode=ParseMode.HTML)
         if changed := change.added + change.updated:
-            await chat.backup()
+            await chat.save_soon()
             chat.add_note(f"[El usuario ha guardado en {filename} las variables: {', '.join(changed)}]")
 
     # --- Mensajes y archivos -----------------------------------------------------------

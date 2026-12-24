@@ -88,9 +88,9 @@ Solo admite webs estáticas o ya compiladas, de hasta 50 MB. No publica archivos
 ## Seguridad
 
 - **Acceso:** sin `/auth` nada llega al agente. La primera clave correcta vincula el bot a tu cuenta, que queda como principal. Otra cuenta necesita la clave **y** que la apruebes con un botón; desde ese momento puede hacer lo mismo que tú, salvo gestionar cuentas. Hay bloqueo tras 5 fallos, la sesión caduca tras 12 h sin uso. Si pierdes la clave o cambias de cuenta, genera otra con `make key`, guárdala con `deploy/set-secrets.sh` y despliega (en tu PC, `make reset-owner`). Si otra persona lo añade a un grupo, se va.
-- **Comandos:** corren en el sandbox de Claude Code. Escriben solo en el proyecto, y salir a internet (salvo npm y PyPI) o del sandbox pide permiso. En modo Autónomo decide un revisor automático en vez de ti. Si el servidor no permite aislar, pide permiso para cada comando.
+- **Comandos:** corren en el sandbox de Claude Code. Escriben solo en el proyecto, y salir a internet (salvo npm, PyPI y descargas de GitHub) o del sandbox pide permiso. En modo Autónomo decide un revisor automático en vez de ti. Si el servidor no permite aislar, pide permiso para cada comando.
 - **Secretos:** los `.env` se guardan con permisos `0600` y fuera de git; en la nube, también en tu bucket privado. Los del propio bot se retiran del entorno al arrancar. Las herramientas de archivos no pueden abrirlos y los comandos que los nombran piden permiso.
-- **Sin GitHub:** está prohibido a propósito. No hay token, ni `gh`, ni herramienta para repositorios, y sus direcciones están bloqueadas para los comandos y la lectura de webs, aunque apruebes un permiso. Los commits se quedan en el proyecto, firmados como «CuVo».
+- **GitHub solo de lectura:** puede clonar y descargar repositorios públicos, pero no subir nada. No hay token ni `gh`; `git push`, la API de GitHub y el servidor de metadatos de Google Cloud están bloqueados aunque apruebes un permiso. Tampoco da datos de las cuentas del servidor. Los commits se quedan en el proyecto, firmados como «CuVo».
 - **Configuración aislada:** no carga ajustes, hooks ni conectores tuyos o de repositorios clonados.
 
 Límites que conviene conocer:

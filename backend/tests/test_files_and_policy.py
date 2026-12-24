@@ -1,3 +1,5 @@
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -77,16 +79,30 @@ def test_file_tools_cannot_open_credentials(tmp_path):
 
 
 @pytest.mark.parametrize(("tool", "args", "blocked"), [
-    ("Bash", {"command": "gh repo list"}, True),
+    ("Bash", {"command": "gh repo create x --push"}, True),
     ("Bash", {"command": "cd web && GH_TOKEN=x gh api user"}, True),
-    ("Bash", {"command": "/usr/bin/gh auth status"}, True),
     ("Bash", {"command": "git push git@github.com:yo/x.git"}, True),
-    ("Bash", {"command": "curl https://raw.githubusercontent.com/a/b/c", "dangerouslyDisableSandbox": True}, True),
-    ("WebFetch", {"url": "https://GitHub.com/yo"}, True),
-    ("Bash", {"command": "git log && echo weigh gh.txt"}, False),
-    ("Bash", {"command": "npm install"}, False),
-    ("WebFetch", {"url": "https://notgithub.com/x"}, False),
+    ("Bash", {"command": "cd a && git -C web -c user.name=x --no-pager push origin main"}, True),
+    ("Bash", {"command": "git subtree push --prefix dist origin main"}, True),
+    ("Bash", {"command": "curl -X POST https://api.github.com/user/repos", "dangerouslyDisableSandbox": True}, True),
+    ("WebFetch", {"url": "http://metadata.google.internal/computeMetadata/v1/project/"}, True),
+    ("Bash", {"command": "git clone --depth 1 https://github.com/a/b .cuvo/b"}, False),
+    ("Bash", {"command": "curl https://raw.githubusercontent.com/a/b/main/SKILL.md"}, False),
+    ("WebFetch", {"url": "https://github.com/a/b"}, False),
+    ("Bash", {"command": "git commit -m 'no push yet' && git stash push && echo weigh gh.txt"}, False),
 ])
-def test_github_is_forbidden(tmp_path, monkeypatch, tool, args, blocked):
+def test_github_can_be_read_but_never_published_to(tmp_path, monkeypatch, tool, args, blocked):
     monkeypatch.setattr(policy, "isolated", lambda: True)
-    assert policy.review(tool, args, tmp_path) == (("deny", policy.NO_GITHUB) if blocked else None)
+    assert policy.review(tool, args, tmp_path) == (("deny", policy.NO_PUBLISH) if blocked else None)
+
+
+def test_git_itself_refuses_to_publish_to_github(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, env=os.environ | policy.GIT_ENV, capture_output=True, text=True, check=False)
+
+    git("init", "-q")
+    for url in ("https://github.com/yo/x", "git@github.com:yo/x.git"):
+        git("remote", "remove", "origin")
+        git("remote", "add", "origin", url)
+        assert "no-permitido.invalid" in git("remote", "get-url", "--push", "origin").stdout
+        assert git("remote", "get-url", "origin").stdout.strip() == url

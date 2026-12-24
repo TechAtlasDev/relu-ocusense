@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from app.cloud import adopt_key, build_server
 from app.config import settings
 from app.projects import Projects
 from app.state import StateStore
+from app.telegram import chat as chat_module
 from app.telegram.chat import Chat, Incoming
 from app.telegram.group_history import GroupHistory
 from app.vault import Vault
@@ -260,5 +262,89 @@ async def test_a_turn_holds_the_instance_until_the_copy_is_saved(chat, tmp_path,
     await chat.submit(Incoming(1, "hola"))
     await eventually(lambda: "descansa" in events)
     await chat.close()
-    assert [e for e in events if e != "copia"] == ["despierta", "trabaja", "descansa"]
-    assert events[-2:] == ["copia", "descansa"]
+    # El trabajo suelta la instancia antes que la copia, pero siempre queda alguien sujetándola hasta el final.
+    assert events.index("trabaja") < events.index("copia") and events[-2:] == ["copia", "descansa"]
+    held = [sum({"despierta": 1, "descansa": -1}.get(e, 0) for e in events[: i + 1]) for i in range(len(events))]
+    assert held[-1] == 0 and all(n > 0 for n in held[:-1])
+
+
+def test_only_uploads_what_changed(tmp_path, monkeypatch):
+    vault, projects = machine(tmp_path, "a", monkeypatch)
+    path = projects.ensure("tienda")
+    talk = vault._conversations("tienda")
+    talk.mkdir(parents=True)
+    copies = tmp_path / "bucket/projects/tienda.tar.gz", tmp_path / "bucket/conversations/tienda.tar.gz"
+    (talk / "s1.jsonl").write_text("uno")
+    vault.save("tienda")
+    project, version = copies[0].stat().st_mtime_ns, (tmp_path / "bucket/projects/tienda.version").read_text()
+    vault.save("tienda")
+    assert (tmp_path / "bucket/projects/tienda.version").read_text() == version, "sin cambios no se sube nada"
+    (talk / "s1.jsonl").write_text("uno y dos")
+    (path / "node_modules").mkdir()
+    vault.save("tienda")
+    assert copies[0].stat().st_mtime_ns == project, "hablar no vuelve a subir el proyecto"
+    (path / "web.html").write_text("hola")
+    vault.save("tienda")
+    assert copies[0].stat().st_mtime_ns != project
+    # Al recuperarlo tampoco se vuelve a subir, y la conversación es la última.
+    wipe(tmp_path)
+    vault, projects = machine(tmp_path, "b", monkeypatch)
+    projects.ensure("tienda")
+    assert (vault._conversations("tienda") / "s1.jsonl").read_text() == "uno y dos"
+    before = copies[0].stat().st_mtime_ns
+    vault.save("tienda")
+    assert copies[0].stat().st_mtime_ns == before
+
+
+def test_restores_copies_made_before_conversations_went_apart(tmp_path, monkeypatch):
+    vault, projects = machine(tmp_path, "a", monkeypatch)
+    path = projects.ensure("tienda")
+    talk = vault._conversations("tienda")
+    talk.mkdir(parents=True)
+    (talk / "s1.jsonl").write_text("vieja")
+    subprocess.run(["tar", "-czf", tmp_path / "bucket/projects/tienda.tar.gz", "-C", path.parent, "./tienda",
+                    "-C", talk.parent, f"./{talk.name}"], check=True)
+    wipe(tmp_path)
+    vault, projects = machine(tmp_path, "b", monkeypatch)
+    projects.ensure("tienda")
+    assert (vault._conversations("tienda") / "s1.jsonl").read_text() == "vieja"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_copy_does_not_delay_the_next_message(chat, tmp_path, monkeypatch):
+    vault = Vault(tmp_path / "bucket", tmp_path / "data", chat._projects.root)
+    vault.claim()
+    chat._projects.vault = vault
+    chat._projects.ensure("general")
+    release, copying, turns = threading.Event(), threading.Event(), []
+
+    def slow(*_):
+        copying.set()
+        assert release.wait(10)
+        return False
+
+    async def ask(*_):
+        turns.append(time.monotonic())
+
+    monkeypatch.setattr(vault, "_upload", slow)
+    monkeypatch.setattr(Chat, "_ask", ask)
+    try:
+        await chat.submit(Incoming(1, "hola"))
+        await eventually(copying.is_set)
+        async with asyncio.timeout(2):  # lo mismo que hace el webhook con cada mensaje
+            await asyncio.to_thread(vault.claim)
+            await chat.refresh()
+            await chat.submit(Incoming(2, "otra"))
+            await asyncio.to_thread(vault.sync_data)
+            await eventually(lambda: len(turns) == 2)
+    finally:
+        release.set()
+        await chat.close()
+
+
+@pytest.mark.asyncio
+async def test_says_so_when_waking_up_takes_long(chat, monkeypatch):
+    monkeypatch.setattr(chat_module, "RESTORE_NOTICE_SECONDS", 0.05)
+    monkeypatch.setattr(chat._projects.vault, "refresh", lambda _p: time.sleep(0.2))
+    await chat.refresh()
+    assert "recupero el proyecto" in chat.fake.sent("message")[-1]
