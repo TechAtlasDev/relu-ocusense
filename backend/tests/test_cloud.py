@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -294,6 +295,26 @@ def test_only_uploads_what_changed(tmp_path, monkeypatch):
     before = copies[0].stat().st_mtime_ns
     vault.save("tienda")
     assert copies[0].stat().st_mtime_ns == before
+
+
+def test_the_copy_is_prepared_on_disk_and_leaves_nothing_behind(tmp_path, monkeypatch):
+    """En Cloud Run /tmp ocupa memoria: una copia grande podría dejar sin ella a los agentes."""
+    vault, projects = machine(tmp_path, "a", monkeypatch)
+    (projects.ensure("tienda") / "a.txt").write_text("hola")
+    vault._conversations("tienda").mkdir(parents=True)
+    (vault._conversations("tienda") / "s1.jsonl").write_text("charla")
+    prepared, listed, copy = [], [], shutil.copyfile
+
+    def spy(source, target):
+        prepared.append(Path(source))
+        listed.append(projects.list())
+        return copy(source, target)
+
+    monkeypatch.setattr("app.vault.shutil.copyfile", spy)
+    vault.save("tienda")
+    assert len(prepared) == 2 and all(p.is_relative_to(tmp_path / "ws") for p in prepared)
+    assert listed == [["tienda"], ["tienda"]]  # la carpeta temporal no aparece como proyecto
+    assert [p.name for p in (tmp_path / "ws").iterdir()] == ["tienda"]
 
 
 def test_restores_copies_made_before_conversations_went_apart(tmp_path, monkeypatch):

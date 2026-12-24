@@ -128,7 +128,8 @@ class Vault:
         current = _fingerprint(folder)  # antes de copiar: lo que cambie mientras tanto irá en la siguiente
         if self._saved.get(archive) == current and archive.exists():
             return False
-        with tempfile.TemporaryDirectory(prefix="cuvo-copia-") as tmp:
+        # En el disco de los proyectos: en Cloud Run /tmp es memoria, y una copia puede pesar más de 1 GB.
+        with tempfile.TemporaryDirectory(prefix=".copia-", dir=self._workspace) as tmp:
             local = Path(tmp) / "copia.tar.gz"
             command = ["tar", "--use-compress-program=gzip -1", "-cf", str(local), "--ignore-failed-read", "--warning=no-file-changed"]
             command += [f"--exclude={name}" for name in REBUILDABLE]
